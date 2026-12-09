@@ -466,6 +466,22 @@ body.is-readonly .tabbar .tab[data-tab="add"] { display:none !important; }
   cursor:pointer;
 }
 #selectModeBar .smb-cancel { background:transparent; color:var(--brand-ink); }
+#selectModeBar { flex-wrap:wrap; }
+#selectModeBar > div { flex-wrap:wrap; }
+/* Bulk-cover */
+.bc-row { display:flex; gap:12px; padding:12px 0; border-bottom:1px solid var(--border); }
+.bc-row:last-child { border-bottom:none; }
+.bc-info { width:100%; min-width:0; }
+.bc-title { font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.bc-author { font-size:12px; color:var(--muted); margin-bottom:8px; }
+.bc-alts { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; align-items:flex-start; }
+.bc-alt { flex-shrink:0; width:56px; border:none; background:none; padding:0; cursor:pointer; text-align:center; font-family:inherit; }
+.bc-alt .bc-img { width:56px; height:84px; border-radius:5px; overflow:hidden; border:2.5px solid var(--border); background:var(--surface2); display:grid; place-items:center; font-size:10px; color:var(--muted); }
+.bc-alt.sel .bc-img { border-color:var(--gold); box-shadow:0 0 0 2px color-mix(in srgb, var(--gold) 30%, transparent); }
+.bc-alt img { width:100%; height:100%; object-fit:cover; display:block; }
+.bc-lbl { font-size:10px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.bc-status { font-size:12px; color:var(--muted); align-self:center; padding:0 4px; }
+.bc-ai { flex-shrink:0; align-self:center; background:var(--surface2); border:1px solid var(--border); color:var(--text); border-radius:8px; padding:6px 10px; font-size:12px; cursor:pointer; font-family:inherit; }
 
 .bk-badge {
   position:absolute; top:8px; right:8px;
@@ -29554,6 +29570,7 @@ font-family: 'Source Sans Pro'
       <div style="display:flex;gap:8px;">
         <button class="smb-cancel" onclick="cancelSelectMode()">Avbryt</button>
         <button onclick="selectAll()">Velg alle</button>
+        <button onclick="openBulkCover()">🖼 Nytt cover</button>
         <button onclick="deleteSelected()">🗑 Slett valgte</button>
       </div>
     </div>
@@ -29878,6 +29895,23 @@ font-family: 'Source Sans Pro'
       <div id="batchSummary" style="flex:1;font-size:13px;color:var(--muted);"></div>
       <button class="btn-cancel" onclick="closeBatchModal()">Avbryt</button>
       <button class="btn-save" id="batchSaveBtn" onclick="saveBatchBooks()" style="min-width:120px;">Lagre alle</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── BULK COVER MODAL ── -->
+<div class="backdrop" id="bulkCoverModal">
+  <div class="modal" style="max-width:640px;max-height:90vh;display:flex;flex-direction:column;">
+    <div class="modal-hdr" style="flex-shrink:0;margin-bottom:12px;">
+      <h2>Nytt cover</h2>
+      <button class="modal-close" onclick="closeBulkCover()">✕</button>
+    </div>
+    <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;flex-shrink:0;">Trykk på omslaget du vil bruke for hver bok. «Nåværende» beholder det gamle.</div>
+    <div id="bulkCoverList" style="flex:1;overflow-y:auto;min-height:0;"></div>
+    <div style="flex-shrink:0;border-top:1px solid var(--border);padding-top:14px;display:flex;gap:10px;align-items:center;">
+      <div id="bulkCoverSummary" style="flex:1;font-size:13px;color:var(--muted);"></div>
+      <button class="btn-cancel" onclick="closeBulkCover()">Avbryt</button>
+      <button class="btn-save" id="bulkCoverSaveBtn" onclick="saveBulkCover()" style="min-width:120px;">Lagre</button>
     </div>
   </div>
 </div>
@@ -33770,6 +33804,7 @@ function toggleSelectMode() {
   if (window._readOnly) { showToast('🔒 Krever eier-tilgang'); return; }
   _selectMode = !_selectMode;
   _selectedIds.clear();
+  document.getElementById('smbCount').textContent = 0;
   document.getElementById('selectModeBar').classList.toggle('open', _selectMode);
   document.getElementById('selectModeBtn')?.classList.toggle('active', _selectMode);
   render();
@@ -33777,6 +33812,7 @@ function toggleSelectMode() {
 function cancelSelectMode() {
   _selectMode = false;
   _selectedIds.clear();
+  document.getElementById('smbCount').textContent = 0;
   document.getElementById('selectModeBar').classList.remove('open');
   render();
 }
@@ -33814,6 +33850,114 @@ async function deleteSelected() {
   try { await saveBooks(); } catch(e) { showToast('⚠️ Lagringsfeil: ' + e.message); }
   render();
   showToast('🗑 ' + ids.length + ' bok' + (ids.length !== 1 ? 'er' : '') + ' slettet');
+}
+
+// ── BULK: NYTT COVER FOR VALGTE BØKER ──
+let _bulkCover = null; // { items:[{id, alts:[{url,source,upload}], sel, loading, aiLoading, err}], seq }
+function bookInfoFromBook(b) {
+  return {
+    title: b.title || '', author: b.author || '', year: b.year ? String(b.year) : '',
+    genre: b.genre || '', series: b.series || '', seriesNum: b.seriesNum ? String(b.seriesNum) : '',
+    isbn: b.isbn || b.epubIsbn || '', publisher: b.publisher || '', desc: b.description || b.desc || '',
+  };
+}
+function openBulkCover() {
+  if (!_selectedIds.size) { showToast('Ingen bøker valgt'); return; }
+  const ids = [..._selectedIds].filter(id => books.some(b => b.id === id));
+  const seq = Date.now();
+  _bulkCover = { seq, items: ids.map(id => ({ id, alts: [], sel: -1, loading: true, aiLoading: false, err: '' })) };
+  document.getElementById('bulkCoverModal').classList.add('open');
+  renderBulkCover();
+  // Hent kandidater, tre bøker om gangen
+  let next = 0;
+  const worker = async () => {
+    while (_bulkCover?.seq === seq && next < _bulkCover.items.length) {
+      const it = _bulkCover.items[next++];
+      const b = books.find(x => x.id === it.id);
+      try {
+        const alts = await fetchCover(b.title || '', b.author || '');
+        if (_bulkCover?.seq !== seq) return;
+        it.alts = (alts || []).filter(a => a.url && a.url !== b.coverUrl).slice(0, 6).map(a => ({ url: a.url, source: '' }));
+      } catch (_) {}
+      it.loading = false;
+      if (it.alts.length) { it.sel = 0; renderBulkCover(); }
+      else { renderBulkCover(); if (getServerUrl() && window._authToken) await bulkCoverAI(it.id); }
+    }
+  };
+  for (let i = 0; i < 3; i++) worker();
+}
+async function bulkCoverAI(id) {
+  const st = _bulkCover; if (!st) return;
+  const it = st.items.find(x => x.id === id); const b = books.find(x => x.id === id);
+  if (!it || !b || it.aiLoading) return;
+  it.aiLoading = true; it.err = ''; renderBulkCover();
+  try {
+    const r = await fetch(getServerUrl() + '/ai-cover', { method: 'POST', headers: authJsonHdr(), body: JSON.stringify(bookInfoFromBook(b)) });
+    if (r.status === 401) { closeBulkCover(); handleExpiredSession(); return; }
+    const j = await r.json();
+    if (_bulkCover !== st) return;
+    if (!r.ok || !j.ok) throw new Error(j?.error || 'AI-feil ' + r.status);
+    const have = new Set(it.alts.map(a => a.url));
+    const aiAlts = (j.covers || []).map(c => ({ url: c.data, source: c.source || 'AI', upload: true })).filter(a => !have.has(a.url));
+    it.alts = [...aiAlts, ...it.alts].slice(0, 8);
+    if (aiAlts.length) it.sel = 0;
+    else it.err = 'Fant ikke flere' + (j.aiError ? ' (AI: ' + j.aiError.slice(0, 40) + ')' : '');
+  } catch (e) {
+    if (_bulkCover !== st) return;
+    it.err = 'AI feilet: ' + String(e.message || e).slice(0, 40);
+  }
+  it.aiLoading = false; renderBulkCover();
+}
+function pickBulkCover(id, idx) {
+  const it = _bulkCover?.items.find(x => x.id === id); if (!it) return;
+  it.sel = idx; renderBulkCover();
+}
+function renderBulkCover() {
+  const st = _bulkCover; if (!st) return;
+  const list = document.getElementById('bulkCoverList');
+  const scroll = list.scrollTop;
+  list.innerHTML = st.items.map(it => {
+    const b = books.find(x => x.id === it.id); if (!b) return '';
+    const tile = (sel, inner, lbl, onclick) => `<button class="bc-alt${sel ? ' sel' : ''}" onclick="${onclick}"><div class="bc-img">${inner}</div><div class="bc-lbl">${escHtml(lbl)}</div></button>`;
+    const cur = tile(it.sel === -1, b.coverUrl ? `<img src="${escHtml(b.coverUrl)}" loading="lazy" onerror="this.replaceWith(document.createTextNode('—'))">` : 'Ingen', 'Nåværende', `pickBulkCover(${it.id},-1)`);
+    const alts = it.alts.map((a, i) => tile(it.sel === i, `<img src="${escHtml(a.url)}" loading="lazy" onerror="this.closest('.bc-alt').style.display='none'">`, a.upload ? '✨ ' + (a.source || 'AI') : 'Forslag ' + (i + 1), `pickBulkCover(${it.id},${i})`)).join('');
+    const status = it.loading ? '<span class="bc-status"><span class="spin" style="display:inline-block;width:14px;height:14px;vertical-align:middle;"></span> Søker…</span>'
+      : it.aiLoading ? '<span class="bc-status">✨ AI leter…</span>'
+      : it.err ? `<span class="bc-status">${escHtml(it.err)}</span>`
+      : (!it.alts.length ? '<span class="bc-status">Ingen funnet</span>' : '');
+    const aiBtn = (!it.loading && !it.aiLoading && getServerUrl() && window._authToken) ? `<button class="bc-ai" onclick="bulkCoverAI(${it.id})">✨ Finn med AI</button>` : '';
+    return `<div class="bc-row"><div class="bc-info"><div class="bc-title">${escHtml(b.title || '')}</div><div class="bc-author">${escHtml(b.author || '')}</div><div class="bc-alts">${cur}${alts}${status}${aiBtn}</div></div></div>`;
+  }).join('');
+  list.scrollTop = scroll;
+  const n = st.items.filter(it => it.sel >= 0).length;
+  document.getElementById('bulkCoverSummary').textContent = n + ' av ' + st.items.length + ' får nytt cover';
+  const btn = document.getElementById('bulkCoverSaveBtn');
+  btn.textContent = n ? 'Lagre ' + n : 'Lagre';
+  btn.disabled = !n;
+}
+function closeBulkCover() {
+  _bulkCover = null;
+  document.getElementById('bulkCoverModal').classList.remove('open');
+}
+async function saveBulkCover() {
+  const st = _bulkCover; if (!st) return;
+  const todo = st.items.filter(it => it.sel >= 0 && it.alts[it.sel]);
+  if (!todo.length) return;
+  const btn = document.getElementById('bulkCoverSaveBtn');
+  btn.disabled = true;
+  let done = 0, failed = 0;
+  for (const it of todo) {
+    btn.textContent = 'Lagrer ' + (done + failed + 1) + '/' + todo.length + '…';
+    const b = books.find(x => x.id === it.id); if (!b) continue;
+    const alt = it.alts[it.sel];
+    let url = alt.url;
+    if (url.startsWith('data:')) url = await uploadCoverOnlyToR2(b.id, url);
+    if (url) { b.coverUrl = url; done++; } else failed++;
+  }
+  try { await saveBooks(); } catch (e) { showToast('⚠️ Lagringsfeil: ' + e.message); }
+  closeBulkCover();
+  cancelSelectMode();
+  showToast('🖼 ' + done + ' omslag oppdatert' + (failed ? ' · ' + failed + ' feilet' : ''));
 }
 
 // ── FORFATTER-NORMALISERING ──
