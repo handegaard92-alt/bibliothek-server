@@ -1,6 +1,7 @@
 <html lang="no"><head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><!-- Nasjonalbiblioteket m.fl. blokkerer omslag (403) når Referer er et annet nettsted -->
 <title>Mine Bøker</title>
 <!-- PWA -->
 <link rel="manifest" href="/manifest.json">
@@ -765,6 +766,28 @@ body.is-readonly .tabbar .tab[data-tab="add"] { display:none !important; }
   .goal-text p { opacity:0.85; font-size:16px; margin-bottom:18px; max-width:36em; }
   .goal-bar { height:8px; border-radius:999px; background:color-mix(in srgb, var(--brand-ink) 18%, transparent); overflow:hidden; }
   .goal-bar i { display:block; height:100%; background:var(--accent-2); border-radius:999px; }
+  /* Tidslinje: bøker lest i året, omslag per måned */
+  .tl-years { display:flex; gap:6px; flex-wrap:wrap; margin:-10px 0 18px; }
+  .tl-year { border:1px solid var(--border); background:transparent; color:var(--muted); border-radius:999px; padding:4px 12px; font-size:12.5px; font-family:inherit; cursor:pointer; }
+  .tl-year.active { background:var(--accent); border-color:var(--accent); color:var(--brand-ink); font-weight:600; }
+  .tl { position:relative; padding-left:22px; }
+  .tl::before { content:''; position:absolute; left:5px; top:6px; bottom:6px; width:2px; background:var(--border); border-radius:2px; }
+  .tl-month { position:relative; padding-bottom:18px; }
+  .tl-month:last-child { padding-bottom:0; }
+  .tl-month::before { content:''; position:absolute; left:-21px; top:5px; width:10px; height:10px; border-radius:50%; background:var(--surface); border:2px solid var(--border); }
+  .tl-month.has::before { background:var(--accent); border-color:var(--accent); }
+  .tl-head { display:flex; align-items:baseline; gap:8px; margin-bottom:8px; }
+  .tl-name { font-family:'Newsreader',Georgia,serif; font-size:17px; color:var(--text); }
+  .tl-month:not(.has) .tl-name { color:var(--muted2); font-size:14px; }
+  .tl-count { font-size:12px; color:var(--muted); }
+  .tl-covers { display:flex; gap:10px; overflow-x:auto; padding-bottom:4px; scrollbar-width:thin; }
+  .tl-book { flex:0 0 auto; width:62px; background:none; border:none; padding:0; cursor:pointer; text-align:center; font-family:inherit; color:inherit; }
+  .tl-cover { width:62px; height:93px; border-radius:6px; overflow:hidden; box-shadow:0 4px 12px -6px rgba(0,0,0,0.35); transition:transform .15s; }
+  .tl-book:hover .tl-cover, .tl-book:focus-visible .tl-cover { transform:translateY(-3px); }
+  .tl-cover .cover-fallback { padding:6px; font-size:9px; }
+  .tl-cover .cover-fallback-t { font-size:10px; line-height:1.15; }
+  .tl-cover .cover-fallback-genre, .tl-cover .cover-fallback-a { display:none; }
+  .tl-day { font-size:11px; color:var(--muted); margin-top:4px; }
   @media (max-width:680px) {
     .stats-big-grid { grid-template-columns:repeat(2,1fr); gap:12px; }
     .goal-card { grid-template-columns:1fr; text-align:center; justify-items:center; gap:22px; padding:28px 24px; }
@@ -772,6 +795,8 @@ body.is-readonly .tabbar .tab[data-tab="add"] { display:none !important; }
     .goal-ring-in { width:102px; height:102px; }
     .gr-num { font-size:38px; }
     .chart-section { padding:22px 20px; }
+    .tl-book, .tl-cover { width:54px; }
+    .tl-cover { height:81px; }
   }
 
   /* ── RECOMMENDATIONS VIEW ── */
@@ -1042,6 +1067,13 @@ body.is-readonly .tabbar .tab[data-tab="add"] { display:none !important; }
 .as-cancel:hover { color:var(--text); }
 
 /* ── REC ADD-TO-WISHLIST BUTTON ── */
+.rec-owned {
+  display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; text-align:left;
+  background:var(--surface2); border:1px solid var(--border); border-radius:10px;
+  padding:6px 10px; margin:2px 0; font:inherit; color:var(--text); cursor:pointer;
+}
+.rec-owned:hover { border-color:var(--accent); }
+.rec-owned-tag { font-size:11px; color:var(--accent); font-weight:600; white-space:nowrap; }
 .rec-add-wishlist {
   display:inline-flex; align-items:center; gap:4px;
   padding:3px 10px; margin-left:6px;
@@ -30356,6 +30388,19 @@ async function removeKindleDevice(idx) {
 // ── COVER SEARCH (Open Library) ──
 async function fetchCover(title, author) {
   const out = [];
+  // 0. Nasjonalbiblioteket — har omslag for nesten alt utgitt i Norge
+  try {
+    const surname = (author || '').includes(',') ? author.split(',')[0].trim() : (author || '').split(' ').pop();
+    const nb = await fetchJSON('https://api.nb.no/catalog/v1/items?size=5&filter=mediatype:b%C3%B8ker&q=' + encodeURIComponent((title + ' ' + (surname || '')).trim()));
+    const norm = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+    const want = norm(title);
+    for (const it of (nb?._embedded?.items || [])) {
+      const got = norm(it.metadata?.title);
+      if (!got || !(got.startsWith(want) || want.startsWith(got))) continue;
+      const tpl = it._links?.thumbnail_custom?.href;
+      if (tpl) out.push({ url: tpl.replace('{width},{height}', '0,600'), title: it.metadata.title });
+    }
+  } catch(_) {}
   // 1. Google Books — bra på norske utgaver og spesielt på krimserier (Lee Child m.fl.)
   try {
     const q = encodeURIComponent(`intitle:${title} ${author ? 'inauthor:' + author : ''}`.trim());
@@ -30585,14 +30630,14 @@ async function searchCoverAI() {
     if (seq !== _coverAISeq) return; // nyere søk startet
     if (!r.ok || !j.ok) throw new Error(j?.error || 'AI-feil ' + r.status);
     if (!j.covers?.length) {
-      statusEl.textContent = hadCover ? 'AI fant ikke flere omslag.' : 'Ingen omslag funnet – bruker autogenerert cover.';
+      statusEl.textContent = (hadCover ? 'Fant ikke flere omslag.' : 'Ingen omslag funnet – bruker autogenerert cover.') + (j.aiError ? ' (AI: ' + j.aiError.slice(0, 60) + ')' : '');
       statusEl.style.color = 'var(--muted)';
       if (!hadCover) thumbEl.innerHTML = '';
       if (hadCover && pendingCoverAlts.length) selectCoverAlt(Math.max(0, pendingCoverAlts.findIndex(a => a.url === pendingCoverUrl)));
       return;
     }
     if (j.isbn && pendingFileData && !pendingFileData.isbn) pendingFileData.isbn = j.isbn;
-    const aiAlts = j.covers.map(url => ({ url, title: info.title, upload: true }));
+    const aiAlts = j.covers.map(c => ({ url: c.data, title: info.title, source: c.source, upload: true }));
     pendingCoverAlts = [...aiAlts, ...pendingCoverAlts.filter(a => !a.upload)].slice(0, 8);
     selectCoverAlt(0);
   } catch (e) {
@@ -30626,7 +30671,7 @@ function selectCoverAlt(idx) {
   pendingCoverIsUpload = !!alt.upload;
   const thumbEl = document.getElementById('coverThumb');
   thumbEl.innerHTML = `<img src="${alt.url}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
-  document.getElementById('coverStatus').textContent = alt.upload ? 'Omslag funnet med AI ✓' : 'Omslag funnet ✓';
+  document.getElementById('coverStatus').textContent = alt.upload ? 'Omslag funnet med AI ✓' + (alt.source ? ' (' + alt.source + ')' : '') : 'Omslag funnet ✓';
   document.getElementById('coverStatus').style.color = 'var(--green)';
 
   // Alt buttons
@@ -32948,6 +32993,48 @@ function renderReadingTimeline() {
   '</div>';
 }
 
+// ── TIDSLINJE: omslag for bøker lest i valgt år, fordelt på måned ──
+function setTimelineYear(y) { window._timelineYear = y; renderStatsView(); }
+
+function renderCoverTimeline() {
+  const finished = books.filter(b => b.status === 'done' && /^\d{4}-\d{2}/.test(b.finishedDate || ''));
+  if (!finished.length) return '';
+  const curYear = new Date().getFullYear();
+  const years = [...new Set(finished.map(b => +b.finishedDate.slice(0, 4)))].sort((a, b) => b - a);
+  const year = years.includes(window._timelineYear) ? window._timelineYear : (years.includes(curYear) ? curYear : years[0]);
+  const inYear = finished.filter(b => +b.finishedDate.slice(0, 4) === year)
+    .sort((a, b) => a.finishedDate.localeCompare(b.finishedDate));
+  const monthNames = ['Januar','Februar','Mars','April','Mai','Juni','Juli','August','September','Oktober','November','Desember'];
+  const lastMonth = year === curYear ? new Date().getMonth() : 11;
+  const esc = t => String(t || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+
+  let months = '';
+  for (let m = 0; m <= lastMonth; m++) {
+    const list = inYear.filter(b => +b.finishedDate.slice(5, 7) === m + 1);
+    const covers = list.map(b => {
+      const day = parseInt(b.finishedDate.slice(8, 10));
+      const fallback = `<div class="cover-fallback" style="${genreBg(b)}${b.coverUrl ? 'display:none;' : ''}"><div class="cover-fallback-t">${esc(b.title)}</div></div>`;
+      const img = b.coverUrl
+        ? `<img src="${esc(b.coverUrl)}" alt="" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">` + fallback
+        : fallback;
+      return `<button type="button" class="tl-book" onclick="openBookActions(${b.id})" title="${esc(b.title)} — ${esc(b.author)}">
+        <div class="tl-cover">${img}</div>
+        ${day ? `<div class="tl-day">${day}. ${monthNames[m].slice(0, 3).toLowerCase()}</div>` : ''}
+      </button>`;
+    }).join('');
+    months += `<div class="tl-month${list.length ? ' has' : ''}">
+      <div class="tl-head"><span class="tl-name">${monthNames[m]}</span>${list.length ? `<span class="tl-count">${list.length} ${list.length === 1 ? 'bok' : 'bøker'}</span>` : ''}</div>
+      ${list.length ? `<div class="tl-covers">${covers}</div>` : ''}
+    </div>`;
+  }
+
+  return `<div class="chart-section">
+    <div class="chart-title">📖 Tidslinje ${year}</div>
+    ${years.length > 1 ? `<div class="tl-years">${years.map(y => `<button type="button" class="tl-year${y === year ? ' active' : ''}" onclick="setTimelineYear(${y})">${y}</button>`).join('')}</div>` : ''}
+    ${inYear.length ? `<div class="tl">${months}</div>` : '<div style="color:var(--muted);font-size:14px;">Ingen bøker ferdiglest i ' + year + ' ennå.</div>'}
+  </div>`;
+}
+
 // ── STATISTICS VIEW ──
 function renderStatsView() {
   const done    = books.filter(b => b.status === 'done');
@@ -33008,6 +33095,8 @@ function renderStatsView() {
         <div class="goal-bar"><i style="width:${goalPct}%"></i></div>
       </div>
     </div>
+
+    ${renderCoverTimeline()}
 
     <div class="stats-big-grid">
       <div class="stat-big"><div class="sv">${books.filter(b=>effectiveStatus(b)!=='wishlist').length}</div><div class="sl">Bøker totalt</div></div>
@@ -34178,7 +34267,7 @@ function buildLibraryContext() {
     return s + " (har del " + (nums.join(",") || "?") + (maxRead ? ", lest opp til #"+maxRead : "") + ")";
   });
 
-  const bookLines = books.slice(0,40).map(b => {
+  const bookLines = books.slice(0,400).map(b => {
     const statusLabel = {done:"Lest",reading:"Leser nå",unread:"Ikke lest",wishlist:"Ønskeliste"}[b.status]||b.status;
     return "- " + b.title + " av " + (b.author||"ukjent") +
       (b.rating ? " (★"+b.rating+")" : "") +
@@ -34207,7 +34296,9 @@ function buildLibraryContext() {
     "  🛒 [BOOK:Tittel|Forfatter]",
     "  Eksempel: 🛒 [BOOK:Sofies verden|Jostein Gaarder]",
     "  Brukerens app legger automatisk til en knapp for ønskelisten OG en søkelenke til ARK.",
-    "- For bøker brukeren allerede eier, bruk: 📚 \"Tittel\" av Forfatter",
+    "- For bøker brukeren allerede har i biblioteket, bruk ALLTID dette formatet (appen gjør det klikkbart så brukeren kan åpne boka og sende den til Kindle):",
+    "  📚 [OWN:Tittel|Forfatter]  — tittel og forfatter nøyaktig som i listen over",
+    "- Bruk aldri 🛒 [BOOK:...] for en bok som står i listen over.",
     "- IKKE skriv ut URL-er, kjøpslenker eller nettadresser i svaret. Appen lager søkelenker selv (ARK, Norli, Adlibris, ebok.no) basert på [BOOK:...]-formatet.",
     "- Anbefal kun bøker du er sikker på finnes i norsk handel (norske eller oversatte til norsk). Ikke fabriker titler.",
     "- For serier: finn neste del og sjekk om den er i biblioteket eller må kjøpes",
@@ -34278,50 +34369,91 @@ function addRecMessage(role, text) {
   renderRecMessages();
 }
 
+// Finn en bok i biblioteket ut fra tittel (+ evt. forfatter) som AI-en nevner
+function findLibraryBook(title, author) {
+  const norm = t => String(t || '').normalize('NFC').toLowerCase().replace(/[«»"“”'’]/g, '').replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const t = norm(title);
+  if (t.length < 2) return null;
+  const surname = norm(String(author || '').includes(',') ? author.split(',')[0] : String(author || '').split(' ').pop());
+  const matches = books.filter(b => norm(b.title) === t);
+  if (!matches.length) return null;
+  return matches.find(b => !surname || norm(b.author).includes(surname)) || (surname ? null : matches[0]);
+}
+
 function renderRecMessages() {
   const el = document.getElementById('recMessages');
   if (!el) return;
-  const escAttr = s => String(s).replace(/&/g,'&amp;').replace(/'/g,"&#39;").replace(/"/g,'&quot;');
+  const escAttr = s => String(s).replace(/&/g,'&amp;').replace(/'/g,"&#39;").replace(/"/g,'&quot;').replace(/</g,'&lt;');
   const escHtml = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  const unesc  = s => String(s).replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&amp;/g,'&');
+  const statusLbl = { done:'Lest', reading:'Leser nå', unread:'Ikke lest', wishlist:'På ønskelisten' };
+  const link = (url, text) => `<a href="${escAttr(url)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;word-break:break-word;">${text}</a>`;
+  // Bok du eier → trykk for å åpne den (les, send til Kindle osv.)
+  const ownedBtn = b => `<button type="button" class="rec-owned" onclick="openBookActions(${b.id})">📚 <strong>${escHtml(b.title)}</strong>${b.author ? ' av ' + escHtml(b.author) : ''} <span class="rec-owned-tag">${statusLbl[effectiveStatus(b)] || 'I biblioteket'} · åpne ›</span></button>`;
+  const storeLine = (ttl, aut) => {
+    const q = encodeURIComponent(ttl + ' ' + aut);
+    return [
+      { name: 'ARK',      url: 'https://www.ark.no/search?text=' + q },
+      { name: 'Norli',    url: 'https://www.norli.no/sok?q=' + q },
+      { name: 'Adlibris', url: 'https://www.adlibris.com/no/sok?q=' + q },
+      { name: 'ebok.no',  url: 'https://ebok.no/search/?q=' + q },
+    ].map(st => link(st.url, st.name)).join(' · ');
+  };
+
   el.innerHTML = recMessages.map(m => {
-    let html = m.text;
-    // Detekter [BOOK:Tittel|Forfatter] og lag inline-lenker til norske bokhandlere + ønskeliste-knapp
-    html = html.replace(/🛒\s*\[BOOK:\s*([^|\]]+)\s*\|\s*([^\]]+)\s*\]/gi, (_, t, a) => {
-      const ttl = t.trim(), aut = a.trim();
-      const q = encodeURIComponent(ttl + ' ' + aut);
+    // Alt som blir HTML (lenker, knapper) legges i tokens og settes inn til slutt,
+    // så URL-/fet-skrift-reglene aldri kan treffe inni ferdig HTML (det kuttet lenkene før)
+    const tokens = [];
+    const tok = html => '\u0000' + (tokens.push(html) - 1) + '\u0000';
+    let t = escHtml(m.text);
+
+    // Ny bok: 🛒 [BOOK:Tittel|Forfatter] — eier du den allerede, vis den som din bok
+    t = t.replace(/(?:🛒\s*)?\[BOOK:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]/gi, (_, tt, aa) => {
+      const ttl = unesc(tt), aut = unesc(aa);
+      const own = findLibraryBook(ttl, aut);
+      if (own && effectiveStatus(own) !== 'wishlist') return tok(ownedBtn(own));
       const wishBtn = window._readOnly
         ? '<span class="rec-add-disabled" title="Logg inn med din egen PIN for å lagre">🔒 Lås opp som eier</span>'
-        : `<button class="rec-add-wishlist" onclick="addRecToWishlist('${escAttr(ttl)}','${escAttr(aut)}')">+ Ønskeliste</button>`;
-      const stores = [
-        { name: 'ARK',      url: 'https://www.ark.no/search?text=' + q },
-        { name: 'Norli',    url: 'https://www.norli.no/sok?q=' + q },
-        { name: 'Adlibris', url: 'https://www.adlibris.com/no/sok?q=' + q },
-        { name: 'ebok.no',  url: 'https://ebok.no/search/?q=' + q },
-      ];
-      const storeLinks = stores.map(s =>
-        `<a href="${s.url}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;">${s.name}</a>`
-      ).join(' · ');
-      return `🛒 <strong>${escHtml(ttl)}</strong> av ${escHtml(aut)}<br>` +
-             `<span style="font-size:12.5px;color:var(--muted);">🔎 Søk hos: ${storeLinks}</span> ${wishBtn}`;
+        : own ? '' : `<button class="rec-add-wishlist" onclick="addRecToWishlist('${escAttr(ttl)}','${escAttr(aut)}')">+ Ønskeliste</button>`;
+      return tok((own ? ownedBtn(own) : `🛒 <strong>${escHtml(ttl)}</strong> av ${escHtml(aut)}`) + '<br>' +
+        `<span style="font-size:12.5px;color:var(--muted);">🔎 Søk hos: ${storeLine(ttl, aut)}</span> ${wishBtn}`);
     });
-    html = html
-      .split('\n').join('<br>')
-      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*([^*]+?)\*/g, '<em>$1</em>')
-      // Bredere URL-matching: tillat alle ikke-mellomroms-tegn, fjern siste tegn hvis tegnsetting
-      .replace(/(https?:\/\/[^\s<>"'`]+)/g, (m) => {
-        // Fjern hengende tegnsetting fra URL-enden
-        let url = m;
-        let trail = '';
-        const trailingPunct = /[.,!?;:)\]}'"]+$/;
-        const tm = url.match(trailingPunct);
-        if (tm) { trail = tm[0]; url = url.slice(0, -trail.length); }
-        return `<a href="${url}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:underline;word-break:break-all;">${url}</a>${trail}`;
-      });
+    // Bok i biblioteket: 📚 [OWN:Tittel|Forfatter] (og eldre format 📚 "Tittel" av Forfatter)
+    t = t.replace(/(?:📚\s*)?\[OWN:\s*([^|\]]+?)\s*\|\s*([^\]]+?)\s*\]/gi, (all, tt, aa) => {
+      const own = findLibraryBook(unesc(tt), unesc(aa));
+      return own ? tok(ownedBtn(own)) : `📚 <strong>${tt}</strong> av ${aa}`;
+    });
+    t = t.replace(/📚\s*[«"“]([^"»”\n]+)[»"”](?:\s+av\s+([^\n,.;:()]+))?/g, (all, tt, aa) => {
+      const own = findLibraryBook(unesc(tt), aa ? unesc(aa).trim() : '');
+      return own ? tok(ownedBtn(own)) : all;
+    });
+    // Markdown-lenker [tekst](url) — tillat mellomrom i URL-en
+    t = t.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\n]+)\)/g, (_, txt, url) => tok(link(unesc(url).trim().replace(/ /g, '%20'), txt)));
+    // Rene URL-er
+    t = t.replace(/https?:\/\/[^\s<>"'`\u0000]+/g, (raw) => {
+      // Flytt tegnsetting på slutten ut av lenken; behold «)» bare når den lukker en «(» i URL-en
+      let url = raw, trail = '';
+      const count = (str, ch) => str.split(ch).length - 1;
+      while (url.length) {
+        const c = url[url.length - 1];
+        if (!('.,!?;:]})'.includes(c)) || (c === ')' && count(url, '(') >= count(url, ')'))) break;
+        trail = c + trail; url = url.slice(0, -1);
+      }
+      return tok(link(unesc(url), url)) + trail;
+    });
+    // **Tittel** som finnes i biblioteket blir også klikkbar
+    t = t.replace(/\*\*(.+?)\*\*/g, (_, x) => {
+      const own = findLibraryBook(unesc(x).replace(/^[«"“]|[»"”]$/g, ''));
+      return own ? tok(ownedBtn(own)) : '<strong>' + x + '</strong>';
+    });
+    t = t.replace(/(^|[\s(])\*([^*\n]+?)\*(?=[\s).,!?:;]|$)/g, '$1<em>$2</em>')
+         .split('\n').join('<br>')
+         .replace(/\u0000(\d+)\u0000/g, (_, i) => tokens[+i]);
+
     const isUser = m.role === 'user';
     return '<div class="msg ' + (isUser?'user':'ai') + '">' +
       '<div class="msg-avatar">' + (isUser?'👤':'📚') + '</div>' +
-      '<div class="msg-bubble">' + html + '</div></div>';
+      '<div class="msg-bubble">' + t + '</div></div>';
   }).join('');
   // Scroll to bottom
   el.scrollTop = el.scrollHeight;

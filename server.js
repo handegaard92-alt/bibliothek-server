@@ -798,6 +798,21 @@ app.get('/files/download/:pin/:bookId/:fileName', async (req, res) => {
   }
 });
 
+// Vedlegg til Kindle med filnavn som RFC 2047 («=?UTF-8?B?…?=»), slik Gmail selv gjør det.
+// Nodemailer bruker RFC 2231 (filename*=utf-8''…), som Amazon ikke dekoder → æøå ble ødelagt.
+function kindleAttachment(filename, content, contentType) {
+  const mimeFuncs = require('nodemailer/lib/mime-funcs');
+  const ascii = /^[\x20-\x7e]*$/.test(filename);
+  // Del i flere kodede ord (maks 75 tegn hver) og fold linjene mellom dem
+  const encoded = ascii ? filename.replace(/"/g, '') : mimeFuncs.encodeWords(filename, 'B', 40, true).split(' ').join('\r\n ');
+  const b64 = content.toString('base64').replace(/.{76}/g, '$&\r\n');
+  return {
+    raw: 'Content-Type: ' + (contentType || 'application/octet-stream') + ';\r\n name="' + encoded + '"\r\n' +
+         'Content-Disposition: attachment;\r\n filename="' + encoded + '"\r\n' +
+         'Content-Transfer-Encoding: base64\r\n\r\n' + b64,
+  };
+}
+
 // Send to Kindle - hent fra R2 og send via Nodemailer (Gmail)
 app.post('/send-to-kindle', requireAuth, upload.single('file'), async (req, res) => {
   try {
@@ -826,14 +841,11 @@ app.post('/send-to-kindle', requireAuth, upload.single('file'), async (req, res)
       return res.status(400).json({ ok: false, error: 'No file provided' });
     }
 
-    // Bygg filnavn fra boktittel — normaliser ÆØÅ så Kindle viser riktig tittel
-    let attachmentName = fileOriginalName;
+    // Filnavn fra boktittel, MED æøå (NFC, så macOS-dekomponerte tegn ikke blir rare)
+    let attachmentName = (fileOriginalName || 'bok.epub').normalize('NFC');
     if (bookTitle && bookTitle.trim()) {
       const ext = (fileOriginalName.match(/\.[a-z0-9]+$/i) || ['.epub'])[0];
-      const safe = bookTitle.trim()
-        .replace(/[æ]/g,'ae').replace(/[Æ]/g,'Ae')
-        .replace(/[ø]/g,'oe').replace(/[Ø]/g,'Oe')
-        .replace(/[å]/g,'aa').replace(/[Å]/g,'Aa')
+      const safe = bookTitle.normalize('NFC').trim()
         .replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').slice(0, 100);
       if (safe) attachmentName = safe + ext;
     }
@@ -852,11 +864,7 @@ app.post('/send-to-kindle', requireAuth, upload.single('file'), async (req, res)
       to: toEmail,
       subject: 'Convert',
       text: 'Bok sendt fra Bibliothek: ' + (bookTitle || fileOriginalName),
-      attachments: [{
-        filename: attachmentName,
-        content: fileBuffer,
-        contentType: fileMime,
-      }],
+      attachments: [kindleAttachment(attachmentName, fileBuffer, fileMime)],
     });
 
     res.json({ ok: true, message: 'Sent to ' + toEmail });
@@ -904,7 +912,7 @@ async function askClaudeWithSearch(system, prompt, { maxSearches = 4, effort = '
     max_tokens: 16000,
     output_config: { effort },
     system,
-    tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxSearches }],
+    ...(maxSearches > 0 ? { tools: [{ type: 'web_search_20260209', name: 'web_search', max_uses: maxSearches }] } : {}),
   };
   const callApi = (messages, withFallback) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -921,7 +929,15 @@ async function askClaudeWithSearch(system, prompt, { maxSearches = 4, effort = '
     let response = await callApi(messages, withFallback);
     if (response.status === 400 && withFallback) { withFallback = false; response = await callApi(messages, false); } // fallback-beta ikke tilgjengelig
     data = await response.json();
-    if (!response.ok) return { ok: false, status: response.status, error: data.error?.message || 'API error' };
+    if (!response.ok) {
+      const error = data.error?.message || 'API error';
+      console.error('[claude]', response.status, error);
+      // Websøk ikke tilgjengelig for kontoen → prøv uten verktøy i stedet for å feile helt
+      if (response.status === 400 && maxSearches > 0 && /web_search|tool/i.test(error)) {
+        return askClaudeWithSearch(system, prompt, { maxSearches: 0, effort });
+      }
+      return { ok: false, status: response.status, error };
+    }
     if (data.stop_reason !== 'pause_turn') break;
     messages.push({ role: 'assistant', content: data.content }); // lang søkerunde — la modellen fortsette
   }
@@ -975,44 +991,98 @@ async function fetchImageAsDataUrl(url) {
   } catch (_) { return null; }
 }
 
-// AI-cover: Opus finner riktig utgave (ISBN) og bilde-URL-er, serveren henter og verifiserer bildene
+// ── Omslagskilder som svarer pålitelig fra server ──
+const normTitle = t => String(t || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+
+// Nasjonalbiblioteket: har omslag for det meste som er utgitt i Norge (pliktavlevering), skarpe i 600px høyde
+async function nbCovers(query, wantTitle) {
+  try {
+    const r = await fetch('https://api.nb.no/catalog/v1/items?size=6&filter=mediatype:b%C3%B8ker&q=' + encodeURIComponent(query), { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return [];
+    const j = await r.json();
+    const want = wantTitle ? normTitle(wantTitle) : null;
+    return (j._embedded?.items || []).map(it => {
+      const l = it._links || {};
+      const tpl = l.thumbnail_custom?.href;
+      const url = tpl ? tpl.replace('{width},{height}', '0,600') : (l.thumbnail_large?.href || null);
+      return url && { url, title: it.metadata?.title || '', source: 'Nasjonalbiblioteket' };
+    }).filter(c => c && (!want || normTitle(c.title).startsWith(want) || want.startsWith(normTitle(c.title))));
+  } catch (_) { return []; }
+}
+
+async function googleCovers(query) {
+  try {
+    const j = await fetch('https://www.googleapis.com/books/v1/volumes?maxResults=3&q=' + encodeURIComponent(query), { signal: AbortSignal.timeout(6000) }).then(x => x.json());
+    return (j.items || []).map(it => {
+      const il = it.volumeInfo?.imageLinks; const t = il?.thumbnail || il?.smallThumbnail;
+      return t && { url: t.replace(/^http:/, 'https:').replace(/&zoom=\d+/, '&zoom=1').replace(/&edge=curl/, ''), title: it.volumeInfo?.title || '', source: 'Google Books' };
+    }).filter(Boolean);
+  } catch (_) { return []; }
+}
+
+// AI-cover: Opus finner riktig utgave (ISBN) med websøk; bildene hentes fra Nasjonalbiblioteket,
+// Google Books og Open Library på ISBN (AI-en ser ikke bilder, så den skal ikke gjette bilde-URL-er)
 app.post('/ai-cover', requireAuth, async (req, res) => {
   try {
-    if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ ok: false, error: 'No API key' });
     const b = req.body || {};
-    if (!bookFieldClean(b.title)) return res.status(400).json({ ok: false, error: 'Tittel mangler' });
-    const system = 'Du hjelper et personlig norsk e-bokbibliotek med å finne riktig bokomslag.';
-    const prompt =
-      'Finn omslagsbildet til denne boken:\n\n' + bookFacts(b) + '\n\n' +
-      'Bruk websøk til å finne nøyaktig hvilken bok og utgave dette er. Foretrekk den norske utgaven hvis tittelen er norsk. ' +
-      'Let etter direkte lenker til omslagsbildet (jpg/png/webp) hos f.eks. forlaget, bokhandlere (ark.no, norli.no, adlibris.com, ' +
-      'bokus.com), bokelskere.no, Google Books eller Open Library. ' +
-      'Svar KUN med JSON på formen {"isbn": ["978..."], "imageUrls": ["https://..."]} — ISBN-13 for utgaven(e) du fant, ' +
-      'og opptil 5 direkte bilde-URL-er, beste først. Ikke dikt opp URL-er; bruk bare URL-er du faktisk har sett. ' +
-      'Finner du ingenting, svar {"isbn": [], "imageUrls": []}.';
-    const r = await askClaudeWithSearch(system, prompt, { maxSearches: 5 });
-    if (!r.ok) return res.status(r.status).json({ ok: false, error: r.error });
+    const title = bookFieldClean(b.title);
+    if (!title) return res.status(400).json({ ok: false, error: 'Tittel mangler' });
+    const author = bookFieldClean(b.author);
+    // «Nesbø, Jo» → «Jo Nesbø»; etternavn brukes i søk
+    const authorName = author.includes(',') ? author.split(',').map(x => x.trim()).reverse().join(' ') : author;
+    const surname = author.includes(',') ? author.split(',')[0].trim() : author.split(' ').pop();
+    const cleanIsbn = x => String(x || '').replace(/[^0-9Xx]/g, '');
+    const knownIsbn = cleanIsbn(b.isbn);
 
-    let parsed = {};
-    try { parsed = JSON.parse((r.text.match(/\{[\s\S]*\}/) || ['{}'])[0]); } catch (_) {}
-    const isbns = [...new Set([...(parsed.isbn || []), bookFieldClean(b.isbn)]
-      .map(x => String(x || '').replace(/[^0-9Xx]/g, '')).filter(x => x.length === 10 || x.length === 13))].slice(0, 3);
-    const candidates = (parsed.imageUrls || []).filter(u => typeof u === 'string').slice(0, 5);
-    for (const isbn of isbns) {
-      candidates.push('https://covers.openlibrary.org/b/isbn/' + isbn + '-L.jpg?default=false');
+    // AI-oppslag av ISBN kjører parallelt med de raske kildene
+    const aiPromise = process.env.ANTHROPIC_API_KEY ? askClaudeWithSearch(
+      'Du hjelper et personlig norsk e-bokbibliotek med å identifisere riktig bokutgave.',
+      'Finn ISBN-13 for denne boken:\n\n' + bookFacts({ ...b, author: authorName }) + '\n\n' +
+      'Bruk websøk (f.eks. nb.no, bokelskere.no, forlagets side, ark.no, norli.no). Tittelen kan være en norsk oversettelse. ' +
+      'Ta med både e-bok- og papirutgavene på norsk hvis du finner dem, mest sannsynlige først, og originalutgaven sist hvis boken er oversatt. ' +
+      'Svar KUN med JSON: {"isbn": ["978…"], "originalTitle": "…eller null"}. Ikke dikt opp ISBN — finner du ingenting, svar {"isbn": []}.',
+      { maxSearches: 4, effort: 'low' }
+    ) : Promise.resolve({ ok: false, error: 'AI ikke konfigurert' });
+
+    const quick = Promise.all([
+      knownIsbn ? nbCovers('isbn:' + knownIsbn) : [],
+      nbCovers(title + ' ' + surname, title),
+      googleCovers('intitle:' + title + (surname ? ' inauthor:' + surname : '')),
+    ]);
+
+    const ai = await aiPromise;
+    let aiIsbns = [], originalTitle = null, aiError = null;
+    if (ai.ok) {
       try {
-        const gb = await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:' + isbn, { signal: AbortSignal.timeout(6000) }).then(x => x.json());
-        const il = gb?.items?.[0]?.volumeInfo?.imageLinks;
-        const t = il?.thumbnail || il?.smallThumbnail;
-        if (t) candidates.push(t.replace(/^http:/, 'https:').replace(/&zoom=\d+/, '&zoom=1').replace(/&edge=curl/, ''));
-      } catch (_) {}
-    }
+        const parsed = JSON.parse((ai.text.match(/\{[\s\S]*\}/) || ['{}'])[0]);
+        aiIsbns = (parsed.isbn || []).map(cleanIsbn).filter(x => x.length === 13 || x.length === 10);
+        originalTitle = typeof parsed.originalTitle === 'string' ? parsed.originalTitle : null;
+      } catch (_) { aiError = 'Kunne ikke tolke AI-svaret'; }
+    } else aiError = ai.error;
+    aiIsbns = [...new Set(aiIsbns.filter(x => x !== knownIsbn))].slice(0, 4);
 
-    const results = await Promise.all([...new Set(candidates)].map(fetchImageAsDataUrl));
+    const byIsbn = await Promise.all(aiIsbns.map(async isbn => [
+      ...(await nbCovers('isbn:' + isbn)),
+      ...(await googleCovers('isbn:' + isbn)),
+      { url: 'https://covers.openlibrary.org/b/isbn/' + isbn + '-L.jpg?default=false', source: 'Open Library' },
+    ]));
+    const [knownNb, titleNb, titleGoogle] = await quick;
+    const extra = originalTitle ? await googleCovers('intitle:' + originalTitle + (surname ? ' inauthor:' + surname : '')) : [];
+
+    // Rekkefølge: kjent ISBN, AI-ens ISBN-er, så tittelsøk
+    const candidates = [...knownNb, ...byIsbn.flat(), ...titleNb, ...titleGoogle, ...extra];
+    const uniq = [...new Map(candidates.map(c => [c.url, c])).values()].slice(0, 14);
+    const images = await Promise.all(uniq.map(async c => ({ ...c, data: await fetchImageAsDataUrl(c.url) })));
     const seen = new Set();
-    const covers = results.filter(Boolean).filter(d => { const k = d.length + d.slice(-64); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 4);
-    res.json({ ok: true, covers, isbn: isbns[0] || null });
+    const covers = images.filter(c => c.data).filter(c => {
+      const k = c.data.length + c.data.slice(-64);
+      if (seen.has(k)) return false; seen.add(k); return true;
+    }).slice(0, 6).map(c => ({ data: c.data, source: c.source }));
+
+    console.log('[ai-cover]', JSON.stringify({ title, aiIsbns, aiError, candidates: uniq.length, covers: covers.length }));
+    res.json({ ok: true, covers, isbn: knownIsbn || aiIsbns[0] || null, aiError });
   } catch (err) {
+    console.error('[ai-cover]', err);
     res.status(500).json({ ok: false, error: err.message });
   }
 });
