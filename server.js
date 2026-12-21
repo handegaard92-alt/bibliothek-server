@@ -17,7 +17,23 @@ app.use(express.json({ limit: '10mb' }));
 
 // Sikkerhetsheaders (CSP deaktivert — bibliothek.html bruker inline scripts)
 app.use(helmet({
-  contentSecurityPolicy: false,
+  // Appen er én stor inline-fil med onclick-handlere → inline/eval må tillates.
+  // Verdien ligger i å låse script-kilder (kun oss + jsdelivr), object, base og framing.
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      'default-src': ["'self'", 'https:', 'data:', 'blob:'],
+      'script-src': ["'self'", "'unsafe-inline'", "'unsafe-eval'", 'blob:', 'https://cdn.jsdelivr.net'],
+      'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      'font-src': ["'self'", 'https://fonts.gstatic.com', 'data:'],
+      'img-src': ["'self'", 'data:', 'blob:', 'https:'],
+      'connect-src': ["'self'", 'https:'],
+      'object-src': ["'none'"],
+      'base-uri': ["'self'"],
+      'frame-ancestors': ["'self'"],
+      'form-action': ["'self'"],
+    },
+  },
   crossOriginEmbedderPolicy: false,
 }));
 
@@ -497,12 +513,6 @@ app.post('/auth/change-password', authLimiter, async (req, res) => {
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
   }
-});
-
-// GET /auth/exists/:username — sjekk om brukernavn finnes (for register-flow)
-app.get('/auth/exists/:username', async (req, res) => {
-  const user = await loadUser(req.params.username);
-  res.json({ ok: true, exists: !!user });
 });
 
 // POST /auth/logout — body: {token}
