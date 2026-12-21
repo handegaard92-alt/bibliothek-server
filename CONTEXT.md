@@ -150,6 +150,12 @@ FILER / KINDLE
            alt annet (epub) krever gyldig session + matchende libraryKey
   POST   /send-to-kindle                   (requireAuth) — Gmail SMTP, filnavn ÆØÅ→ae/oe/aa
 
+OPDS (opds.js, kun lesing — KOReader på Kindle)
+  GET    /opds                             (HTTP Basic, vanlig konto eller gjest) — rotkatalog
+  GET    /opds/books?view|author|series|q|page, /opds/groups/author|series
+  GET    /opds/file/:id/:name, /opds/cover/:id
+         — KOReader trenger punycode-adressen: https://xn--minebker-94a.no/opds
+
 AI
   POST   /ai-chat            (requireAuth) — non-streaming fallback
   POST   /ai-chat-stream     (requireAuth) — SSE streaming (getReader-loop, ikke .on('data'))
