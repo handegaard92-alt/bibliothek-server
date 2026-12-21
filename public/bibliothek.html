@@ -29343,6 +29343,7 @@ font-family: 'Source Sans Pro'
       <input class="login-input" id="loginUsername" type="text" placeholder="Brukernavn" autocomplete="username" autocapitalize="off">
       <input class="login-input" id="loginPassword" type="password" placeholder="Passord" autocomplete="current-password" onkeydown="if(event.key==='Enter')doUserLogin()">
       <button class="login-btn" onclick="doUserLogin()">Logg inn</button>
+      <button class="login-btn" id="passkeyLoginBtn" style="background:transparent;color:var(--text);border:1px solid var(--border);margin-top:8px;" onclick="doPasskeyLogin()">🔑 Logg inn med passkey</button>
     </div>
 
     <!-- Lag bruker -->
@@ -29516,6 +29517,7 @@ font-family: 'Source Sans Pro'
       Innlogget som <strong id="userDisplayName" style="color:var(--accent);"></strong>
     </div>
     <div id="upUserAuthBtns" style="display:none;flex-direction:column;gap:6px;margin-bottom:10px;">
+      <button class="user-panel-switch-btn" onclick="openPasskeyModal()">🔑 Passkeys <span id="upPasskeyState" style="color:var(--muted);font-size:11px;"></span></button>
       <button class="user-panel-switch-btn" onclick="open2faModal()">🛡 Tofaktor (2FA) <span id="up2faState" style="color:var(--muted);font-size:11px;"></span></button>
       <button class="user-panel-switch-btn" onclick="openChangePasswordModal()">🔒 Endre passord</button>
       <button class="user-panel-switch-btn" onclick="logoutUser()">🚪 Logg ut</button>
@@ -30091,6 +30093,18 @@ font-family: 'Source Sans Pro'
     </div>
 
     <div id="twofaLoading" style="text-align:center;color:var(--muted);padding:20px;">Laster…</div>
+  </div>
+</div>
+
+<!-- Passkeys -->
+<div class="backdrop" id="passkeyModal" onclick="if(event.target===this)closePasskeyModal()">
+  <div class="modal" style="max-width:400px;">
+    <div class="modal-hdr"><h2>Passkeys</h2><button class="modal-close" onclick="closePasskeyModal()">✕</button></div>
+    <p style="font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:12px;">Logg inn med Face ID, fingeravtrykk eller skjerm-PIN i stedet for passord. Du kan registrere flere enheter.</p>
+    <div id="passkeyList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:14px;"></div>
+    <div class="fg"><label class="fl">Navn på denne enheten</label><input class="fi" id="passkeyName" type="text" placeholder="f.eks. iPhone" maxlength="40"></div>
+    <div id="passkeyStatus" style="font-size:12px;color:var(--muted);min-height:18px;margin-bottom:8px;"></div>
+    <button class="btn-save" style="width:100%;" onclick="addPasskey()">+ Registrer passkey på denne enheten</button>
   </div>
 </div>
 
@@ -34993,7 +35007,7 @@ function updateUserPanel() {
     dot.className = 'user-panel-status-dot';
     txt.textContent = window._username ? ('Tilkoblet som ' + window._username) : 'Tilkoblet som eier';
     ownerSec.style.display = '';
-    if (window._username) { loadGuestLinks(); update2faState(); }
+    if (window._username) { loadGuestLinks(); update2faState(); updatePasskeyState(); }
   }
   updateUserDisplay();
 }
@@ -35104,6 +35118,130 @@ async function submit2faLogin() {
   } catch(e) {
     setLoginStatus('✗ Kunne ikke nå server: ' + (e.message || e), 'var(--red)');
   }
+}
+
+// ── PASSKEYS (WebAuthn) ──
+let _webauthnLoaded = false;
+async function loadWebAuthn() {
+  if (_webauthnLoaded || window.SimpleWebAuthnBrowser) { _webauthnLoaded = true; return; }
+  await new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/@simplewebauthn/browser@13.1.2/dist/bundle/index.umd.min.js';
+    s.onload = res; s.onerror = () => rej(new Error('Kunne ikke laste passkey-bibliotek'));
+    document.head.appendChild(s);
+  });
+  _webauthnLoaded = true;
+}
+function passkeySupported() {
+  return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create);
+}
+async function doPasskeyLogin() {
+  const username = document.getElementById('loginUsername').value.trim();
+  if (!username) { setLoginStatus('Skriv inn brukernavn først', 'var(--red)'); return; }
+  if (!passkeySupported()) { setLoginStatus('Denne enheten støtter ikke passkeys', 'var(--red)'); return; }
+  const server = getServerUrl();
+  setLoginStatus('Venter på passkey…', 'var(--gold)');
+  try {
+    await loadWebAuthn();
+    const optRes = await fetch(server + '/auth/passkey/login/options', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username }),
+    });
+    const optJson = await optRes.json();
+    if (!optRes.ok || !optJson.ok) { setLoginStatus('✗ ' + (optJson.error || 'Feil'), 'var(--red)'); return; }
+    let asResp;
+    try {
+      asResp = await window.SimpleWebAuthnBrowser.startAuthentication({ optionsJSON: optJson.options });
+    } catch(err) {
+      setLoginStatus(/NotAllowed|abort/i.test(err.name || '') ? 'Avbrutt' : ('✗ ' + (err.message || 'Feil')), 'var(--muted)');
+      return;
+    }
+    const vRes = await fetch(server + '/auth/passkey/login/verify', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ username, response: asResp }),
+    });
+    const vJson = await vRes.json();
+    if (!vRes.ok || !vJson.ok) { setLoginStatus('✗ ' + (vJson.error || 'Kunne ikke logge inn'), 'var(--red)'); return; }
+    await applyAuthSession(vJson);
+  } catch(e) {
+    setLoginStatus('✗ ' + (e.message || e), 'var(--red)');
+  }
+}
+async function openPasskeyModal() {
+  closeUserPanel();
+  if (!window._username) { showToast('Logg inn først'); return; }
+  document.getElementById('passkeyModal').classList.add('open');
+  document.getElementById('passkeyName').value = '';
+  const st = document.getElementById('passkeyStatus'); st.style.color = 'var(--muted)'; st.textContent = '';
+  if (!passkeySupported()) st.textContent = 'Denne enheten/nettleseren støtter ikke passkeys.';
+  await renderPasskeyList();
+}
+function closePasskeyModal() { document.getElementById('passkeyModal').classList.remove('open'); }
+async function renderPasskeyList() {
+  const el = document.getElementById('passkeyList');
+  try {
+    const r = await fetch(getServerUrl() + '/auth/passkey/list', { headers: authHdr() });
+    const j = await r.json();
+    const list = j.passkeys || [];
+    if (!list.length) { el.innerHTML = '<div style="font-size:12px;color:var(--muted);">Ingen passkeys ennå.</div>'; return; }
+    el.innerHTML = list.map(p => {
+      const date = p.created ? new Date(p.created).toLocaleDateString('no') : '';
+      return '<div style="display:flex;align-items:center;gap:8px;padding:8px;background:var(--surface2);border-radius:8px;">' +
+        '<span style="flex:1;font-size:13px;color:var(--text);">🔑 ' + escHtml(p.name) + '</span>' +
+        '<span style="font-size:11px;color:var(--muted);">' + escHtml(date) + '</span>' +
+        '<button onclick="deletePasskey(' + JSON.stringify(p.id).replace(/"/g, "&quot;") + ')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:14px;" title="Fjern">✕</button>' +
+        '</div>';
+    }).join('');
+  } catch(e) { el.innerHTML = '<div style="font-size:12px;color:var(--red);">Kunne ikke hente listen.</div>'; }
+}
+async function addPasskey() {
+  const st = document.getElementById('passkeyStatus');
+  if (!passkeySupported()) { st.style.color = 'var(--red)'; st.textContent = 'Enheten støtter ikke passkeys.'; return; }
+  st.style.color = 'var(--muted)'; st.textContent = 'Følg instruksjonene fra enheten…';
+  const server = getServerUrl();
+  const name = document.getElementById('passkeyName').value.trim();
+  try {
+    await loadWebAuthn();
+    const optRes = await fetch(server + '/auth/passkey/register/options', { method: 'POST', headers: authHdr() });
+    const optJson = await optRes.json();
+    if (!optRes.ok || !optJson.ok) { st.style.color = 'var(--red)'; st.textContent = optJson.error || 'Feil'; return; }
+    let regResp;
+    try {
+      regResp = await window.SimpleWebAuthnBrowser.startRegistration({ optionsJSON: optJson.options });
+    } catch(err) {
+      st.style.color = 'var(--muted)'; st.textContent = /NotAllowed|abort/i.test(err.name || '') ? 'Avbrutt' : (err.message || 'Feil'); return;
+    }
+    const vRes = await fetch(server + '/auth/passkey/register/verify', {
+      method: 'POST', headers: authJsonHdr(), body: JSON.stringify({ response: regResp, name }),
+    });
+    const vJson = await vRes.json();
+    if (!vRes.ok || !vJson.ok) { st.style.color = 'var(--red)'; st.textContent = vJson.error || 'Kunne ikke lagre'; return; }
+    st.style.color = 'var(--green)'; st.textContent = '✓ Passkey registrert';
+    document.getElementById('passkeyName').value = '';
+    await renderPasskeyList();
+    updatePasskeyState();
+  } catch(e) { st.style.color = 'var(--red)'; st.textContent = e.message || 'Feil'; }
+}
+async function deletePasskey(id) {
+  const okDel = await askConfirm({ title: 'Fjerne passkey?', body: 'Denne enheten kan ikke lenger logge inn med passkey.', options: [{ key: 'yes', label: '🗑 Fjern', danger: true }, { key: 'no', label: 'Avbryt' }] });
+  if (okDel !== 'yes') return;
+  try {
+    const r = await fetch(getServerUrl() + '/auth/passkey/' + encodeURIComponent(id), { method: 'DELETE', headers: authHdr() });
+    const j = await r.json();
+    if (!r.ok || !j.ok) { showToast('⚠️ ' + (j.error || 'Feil')); return; }
+    showToast('🗑 Passkey fjernet');
+    await renderPasskeyList();
+    updatePasskeyState();
+  } catch(e) { showToast('⚠️ ' + (e.message || e)); }
+}
+async function updatePasskeyState() {
+  const el = document.getElementById('upPasskeyState');
+  if (!el || !window._username) { if (el) el.textContent = ''; return; }
+  try {
+    const r = await fetch(getServerUrl() + '/auth/passkey/list', { headers: authHdr() });
+    const j = await r.json();
+    const n = (j.passkeys || []).length;
+    el.textContent = n ? ('· ' + n) : '';
+    el.style.color = 'var(--green)';
+  } catch(_) {}
 }
 
 // ── TOFAKTOR-INNSTILLINGER ──

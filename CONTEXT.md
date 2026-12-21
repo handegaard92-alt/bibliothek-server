@@ -129,7 +129,10 @@ AUTH
   POST   /auth/login           (authLimiter) — {username,password} → token
   GET    /auth/guests/:ownerUsername       (requireAuth) — list gjester
   DELETE /auth/guest/:username (requireAuth, authLimiter) — slett gjest
-  POST   /auth/change-password (authLimiter) — min 8 tegn
+  POST   /auth/change-password (authLimiter) — min 8 tegn, logger ut andre enheter
+  2FA (TOTP): /auth/2fa/{setup,enable,disable,login,status} — se totp.js
+  PASSKEY (WebAuthn, se passkeys.js): /auth/passkey/{register/options,register/verify,login/options,login/verify,list,available/:u}, DELETE /auth/passkey/:id
+         — RP_ID/RP_ORIGIN env; default rpID=PRIMARY_HOST (xn--minebker-94a.no)
   GET    /auth/exists/:username
   GET    /auth/verify                      — valider token (KUN header x-auth-token, aldri URL)
   POST   /auth/logout

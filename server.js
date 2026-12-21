@@ -1325,6 +1325,9 @@ app.get('/series-proxy', requireAuth, async (req, res) => {
   } catch(e) { res.json({ ok: false, error: e.message }); }
 });
 
+// Passkeys (WebAuthn) — rask innlogging ved siden av passord+2FA
+require('./passkeys')(app, { requireAuth, authLimiter, loadUser, saveUser, issueSession, primaryHost: PRIMARY_HOST });
+
 // OPDS-katalog for KOReader på Kindle (kun lesing) — se opds.js
 const opds = require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary });
 
