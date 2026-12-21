@@ -158,12 +158,6 @@ DIV
   GET    /series-proxy       (requireAuth) — CORS-workaround mot ebok.no (serie/nummer/sjanger)
   GET    /health                           — { status: 'ok' }  (bevisst minimal)
   GET    /                                  — serverer bibliothek.html
-
-⚠️ LEGACY PIN-endepunkter UTEN auth (gammel PIN-deling — bør fases ut):
-  POST   /guest-link
-  GET    /guest-links/:ownerPin
-  DELETE /guest-links/:ownerPin/:guestPin
-  POST   /guest-links/:ownerPin/restore
 ```
 
 ---

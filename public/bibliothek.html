@@ -29580,8 +29580,7 @@ font-family: 'Source Sans Pro'
     <div class="grid" id="booksGrid">
       <div class="bk" style="animation-delay:0s" onclick="openEditModal(1777008165351)">
         <div class="bk-cover-wrap">
-          <img src="https://bibliothek-server-1.onrender.com/files/download/0670783b46c5906cf84d0501e8a44dc5a1e446dad06a4b2f443d54242cb78054/1777008165351_cover/cover.jpg" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-    <div class="cover-fallback" style="display:none;background:linear-gradient(145deg,#2d3a5a,#1a2235);width:100%;height:100%;"><div class="cover-fallback-t">Ingenting å tape</div><div class="cover-fallback-a">Child, Lee</div></div>
+          <div class="cover-fallback" style="display:flex;background:linear-gradient(145deg,#2d3a5a,#1a2235);width:100%;height:100%;"><div class="cover-fallback-t">Ingenting å tape</div><div class="cover-fallback-a">Child, Lee</div></div>
           
           <div class="bk-overlay">
             <button class="ov-btn ov-kindle" onclick="event.stopPropagation();openKindleModal(1777008165351)">📤 Send til Kindle</button>
@@ -29597,8 +29596,7 @@ font-family: 'Source Sans Pro'
     
       <div class="bk" style="animation-delay:0.04s" onclick="openEditModal(1777015924358)">
         <div class="bk-cover-wrap">
-          <img src="https://bibliothek-server-1.onrender.com/files/download/0670783b46c5906cf84d0501e8a44dc5a1e446dad06a4b2f443d54242cb78054/1777015924358_cover/cover.jpg" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
-    <div class="cover-fallback" style="display:none;background:linear-gradient(145deg,#2d3a5a,#1a2235);width:100%;height:100%;"><div class="cover-fallback-t">Kulen som bommet</div><div class="cover-fallback-a">Richard Osman</div></div>
+          <div class="cover-fallback" style="display:flex;background:linear-gradient(145deg,#2d3a5a,#1a2235);width:100%;height:100%;"><div class="cover-fallback-t">Kulen som bommet</div><div class="cover-fallback-a">Richard Osman</div></div>
           
           <div class="bk-overlay">
             <button class="ov-btn ov-kindle" onclick="event.stopPropagation();openKindleModal(1777015924358)">📤 Send til Kindle</button>
@@ -34774,39 +34772,6 @@ async function pushToPin() {
   } catch(e) { console.warn('pushToPin failed:', e); }
 }
 
-async function createGuestPin() {
-  var ownerPin = document.getElementById('pinInput')?.value?.trim();
-  var guestPin = document.getElementById('guestPinInput')?.value?.trim();
-  var label    = document.getElementById('guestLabelInput')?.value?.trim() || guestPin;
-  var server = getServerUrl();
-  if (!window._pinKey) { document.getElementById('guestPinStatus').textContent = 'Koble til med eier-PIN først'; return; }
-  if (!guestPin) { document.getElementById('guestPinStatus').textContent = 'Skriv inn en gjeste-PIN'; return; }
-  if (guestPin === ownerPin) { document.getElementById('guestPinStatus').textContent = 'Gjeste-PIN må være forskjellig fra eier-PIN'; return; }
-  document.getElementById('guestPinStatus').textContent = 'Oppretter…';
-  try {
-    var guestKey = await pinHash(guestPin);
-    var resp = await fetch(server + '/guest-link', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ ownerPin: window._pinKey, guestPin: guestKey, label })
-    });
-    var json = await resp.json();
-    if (json.ok) {
-      document.getElementById('guestPinStatus').textContent = '✓ Opprettet';
-      document.getElementById('guestPinStatus').style.color = 'var(--green)';
-      document.getElementById('guestPinInput').value = '';
-      document.getElementById('guestLabelInput').value = '';
-      await loadGuestLinks();
-    } else {
-      document.getElementById('guestPinStatus').textContent = '✗ ' + (json.error || 'Feil');
-      document.getElementById('guestPinStatus').style.color = 'var(--red)';
-    }
-  } catch(e) {
-    document.getElementById('guestPinStatus').textContent = '✗ Kunne ikke nå server';
-    document.getElementById('guestPinStatus').style.color = 'var(--red)';
-  }
-}
-
 async function loadGuestLinks() {
   var server = getServerUrl();
   var el = document.getElementById('guestList');
@@ -34933,15 +34898,6 @@ async function deleteGuestUser(username) {
     showToast('🗑 Gjest fjernet');
     await loadGuestLinks();
   } catch(e) { showToast('⚠️ ' + (e.message || e)); }
-}
-
-async function deleteGuestLink(guestKey) {
-  var server = getServerUrl();
-  if (!server || !window._pinKey) return;
-  try {
-    await fetch(server + '/guest-links/' + encodeURIComponent(window._pinKey) + '/' + encodeURIComponent(guestKey), { method: 'DELETE' });
-    await loadGuestLinks();
-  } catch(e) {}
 }
 
 function setLoginStatus(msg, color) {
@@ -35248,7 +35204,6 @@ async function loginConnect() {
     document.getElementById('loginOverlay').classList.remove('visible');
     setPinStatus('✓ Tilkoblet med PIN', 'var(--green)');
     if (!window._readOnly) {
-      fetch(server + '/guest-links/' + encodeURIComponent(key) + '/restore', { method: 'POST' }).catch(()=>{});
       loadGuestLinks();
     }
   } catch(e) {
@@ -35296,7 +35251,6 @@ async function connectPin() {
         }
       } catch(de) { console.warn('device load failed:', de); }
       if (!window._readOnly) {
-        fetch(server + '/guest-links/' + encodeURIComponent(key) + '/restore', { method: 'POST' }).catch(()=>{});
         loadGuestLinks();
       }
     } else {
@@ -35429,7 +35383,6 @@ async function init() {
             }
           }
           if (!window._readOnly) {
-            fetch(AUTO_SERVER_URL + '/guest-links/' + encodeURIComponent(k) + '/restore', { method: 'POST' }).catch(()=>{});
             loadGuestLinks();
           }
         } catch(e) {}

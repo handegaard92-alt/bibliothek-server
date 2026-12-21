@@ -519,56 +519,6 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok' });
 });
 
-// PIN-based library sync
-// Gjeste-PIN store: guestKey -> ownerKey
-const guestStore = new Map();
-
-app.post('/guest-link', async (req, res) => {
-  const { ownerPin, guestPin, label } = req.body;
-  if (!ownerPin || !guestPin) return res.status(400).json({ ok: false, error: 'ownerPin og guestPin er påkrevd' });
-  const ownerKey = ownerPin;
-  const guestKey = guestPin;
-  guestStore.set(guestKey, ownerKey);
-  // Lagre persistent i R2
-  try {
-    const list = await loadGuestList(ownerKey);
-    const existing = list.findIndex(g => g.guestKey === guestKey);
-    const entry = { guestKey, label: label || guestPin, created: new Date().toISOString() };
-    if (existing >= 0) list[existing] = entry; else list.push(entry);
-    await saveGuestList(ownerKey, list);
-  } catch(e) { console.warn('guest list R2 save failed:', e.message); }
-  res.json({ ok: true, message: 'Gjeste-PIN opprettet' });
-});
-
-// List guest links for owner
-app.get('/guest-links/:ownerPin', async (req, res) => {
-  const ownerKey = req.params.ownerPin;
-  const list = await loadGuestList(ownerKey);
-  // Marker hvilke som er aktive i guestStore
-  const enriched = list.map(g => ({ ...g, active: guestStore.has(g.guestKey) }));
-  res.json({ ok: true, guests: enriched });
-});
-
-// Delete a guest link
-app.delete('/guest-links/:ownerPin/:guestPin', async (req, res) => {
-  const ownerKey = req.params.ownerPin;
-  const guestKey = req.params.guestPin;
-  guestStore.delete(guestKey);
-  try {
-    const list = await loadGuestList(ownerKey);
-    await saveGuestList(ownerKey, list.filter(g => g.guestKey !== guestKey));
-  } catch(e) { console.warn('guest list R2 delete failed:', e.message); }
-  res.json({ ok: true });
-});
-
-// Restore guest links from R2 into guestStore on startup / owner sync
-app.post('/guest-links/:ownerPin/restore', async (req, res) => {
-  const ownerKey = req.params.ownerPin;
-  const list = await loadGuestList(ownerKey);
-  list.forEach(g => guestStore.set(g.guestKey, ownerKey));
-  res.json({ ok: true, restored: list.length });
-});
-
 async function loadLibrary(key) {
   if (!r2) return null;
   try {
@@ -606,18 +556,6 @@ async function saveLibrary(key, books, updatedAt) {
 
 app.get('/library/:pin', requireLibraryAccess, async (req, res) => {
   const key = req.params.pin;
-  // Check if guest PIN
-  let ownerKey = guestStore.get(key);
-  if (!ownerKey && r2) {
-    // Guest store may be empty after redeploy — not easily recoverable without owner context
-  }
-  if (ownerKey) {
-    let data = pinStore.get(ownerKey);
-    if (!data) data = await loadLibrary(ownerKey);
-    if (!data) return res.json({ ok: true, books: [], updatedAt: null, readOnly: true });
-    if (!pinStore.has(ownerKey)) pinStore.set(ownerKey, data);
-    return res.json({ ok: true, books: data.books, updatedAt: data.updatedAt, readOnly: true });
-  }
   let data = pinStore.get(key);
   if (!data) data = await loadLibrary(key);
   if (!data) return res.json({ ok: true, books: [], updatedAt: null });
