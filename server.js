@@ -152,7 +152,7 @@ async function sessionUserValid(session) {
     try {
       const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: userKey(name) }));
       const user = JSON.parse(await data.Body.transformToString());
-      hit = { createdAt: Date.parse(user.createdAt) || 0, checked: Date.now() };
+      hit = { createdAt: Date.parse(user.createdAt) || 0, validFrom: user.sessionsValidFrom || 0, checked: Date.now() };
     } catch (e) {
       if (e.name !== 'NoSuchKey') return hit ? hit.createdAt !== null : true; // R2-feil skal ikke logge ut alle
       hit = { createdAt: null, checked: Date.now() };
@@ -160,6 +160,7 @@ async function sessionUserValid(session) {
     userCheckCache.set(name, hit);
   }
   if (hit.createdAt === null) return false;
+  if (hit.validFrom > (session.createdAt || 0)) return false; // passordet er byttet etter innlogging
   // Økt fra en slettet bruker skal ikke gjelde for en ny bruker med samme navn
   return hit.createdAt <= (session.createdAt || SESSION_CREATED_SINCE);
 }
@@ -180,6 +181,13 @@ const authLimiter = rateLimit({
   message: { ok: false, error: 'For mange forsøk. Prøv igjen om ett minutt.' },
   standardHeaders: true,
   legacyHeaders: false,
+});
+
+// Grense per bruker for det som koster penger eller sender e-post
+const costLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, max: 200, standardHeaders: true, legacyHeaders: false,
+  keyGenerator: req => 'u:' + req.session.username.toLowerCase(),
+  message: { ok: false, error: 'For mange forespørsler. Prøv igjen senere.' },
 });
 
 // Middleware: krev gyldig innlogget sesjon
@@ -256,14 +264,14 @@ function validateUsername(u) {
 
 // Sjekk om noen bruker finnes (for å avgjøre om registrering er åpen)
 async function anyUserExists() {
-  if (!r2) return false;
+  if (!r2) return true;
   try {
     const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
     const list = await r2.send(new ListObjectsV2Command({
       Bucket: BUCKET, Prefix: 'users/', MaxKeys: 1,
     }));
     return (list.Contents || []).length > 0;
-  } catch(_) { return false; }
+  } catch(_) { return true; } // ved lagringsfeil: hold registreringen stengt
 }
 
 // GET /auth/registration-open — sier om åpen registrering er tillatt
@@ -282,7 +290,7 @@ app.post('/auth/register', authLimiter, async (req, res) => {
         error: 'Registrering er stengt. Be eieren legge til kontoen din via brukerpanelet.',
       });
     }
-    const { username, password, migratePinHash } = req.body || {};
+    const { username, password } = req.body || {};
     const err = validateUsername(username);
     if (err) return res.status(400).json({ ok: false, error: err });
     if (!password || password.length < 8) return res.status(400).json({ ok: false, error: 'Passord må være minst 8 tegn' });
@@ -290,9 +298,8 @@ app.post('/auth/register', authLimiter, async (req, res) => {
     const existing = await loadUser(lower);
     if (existing) return res.status(409).json({ ok: false, error: 'Brukernavnet er allerede tatt' });
     const { salt, hash } = hashPassword(password);
-    let libraryKey = (typeof migratePinHash === 'string' && /^[a-f0-9]{16,64}$/.test(migratePinHash))
-      ? migratePinHash
-      : crypto.randomBytes(16).toString('hex');
+    // Nøkkelen lages alltid av serveren: en valgfri nøkkel ga tilgang til et eksisterende bibliotek
+    const libraryKey = crypto.randomBytes(16).toString('hex');
     const user = {
       username: username.trim(),
       passwordHash: hash, salt,
@@ -380,6 +387,7 @@ app.post('/auth/create-guest', authLimiter, async (req, res) => {
     if (!owner || !verifyPassword(ownerPassword, owner.salt, owner.passwordHash)) {
       return res.status(401).json({ ok: false, error: 'Feil eier-passord' });
     }
+    if (owner.readOnlyForLibraryKey) return res.status(403).json({ ok: false, error: 'Kun eiere kan opprette gjester' });
     const err = validateUsername(guestUsername);
     if (err) return res.status(400).json({ ok: false, error: err });
     if (!guestPassword || guestPassword.length < 8) return res.status(400).json({ ok: false, error: 'Gjeste-passord må være minst 8 tegn' });
@@ -475,8 +483,17 @@ app.post('/auth/change-password', authLimiter, async (req, res) => {
     }
     const { salt, hash } = hashPassword(newPassword);
     user.passwordHash = hash; user.salt = salt;
+    user.sessionsValidFrom = Date.now(); // logger ut alle andre enheter
     await saveUser(user);
-    res.json({ ok: true });
+    userCheckCache.delete(user.username.toLowerCase());
+    opds.forgetLogins();
+    // Ny økt til enheten som byttet passord
+    const isGuest = !!user.readOnlyForLibraryKey;
+    const token = makeToken();
+    const sessionData = { username: user.username, libraryKey: isGuest ? user.readOnlyForLibraryKey : user.libraryKey, readOnly: isGuest, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS };
+    sessionStore.set(token, sessionData);
+    await persistSession(token, sessionData);
+    res.json({ ok: true, token });
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
   }
@@ -721,6 +738,7 @@ app.post('/files/upload', requireAuth, upload.single('file'), async (req, res) =
   const { pin, bookId } = req.body;
   if (!pin || !bookId) return res.status(400).json({ ok: false, error: 'Missing pin or bookId' });
   if (pin !== req.session.libraryKey) return res.status(403).json({ ok: false, error: 'Ingen tilgang' });
+  if (req.session.readOnly) return res.status(403).json({ ok: false, error: 'Gjestebrukere kan ikke laste opp filer' });
 
   const key = hashPin(pin) + '/' + bookId + '/' + req.file.originalname;
   try {
@@ -758,7 +776,8 @@ app.get('/files/download/:pin/:bookId/:fileName', async (req, res) => {
   if (!r2) return res.status(503).json({ ok: false, error: 'R2 not configured' });
   const { pin, bookId, fileName } = req.params;
   const ext = (fileName.split('.').pop() || '').toLowerCase();
-  const isImage = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext);
+  const imageType = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' };
+  const isImage = Object.hasOwn(imageType, ext);
   if (!isImage) {
     const token = req.headers['x-auth-token'];
     if (!token) return res.status(401).json({ ok: false, error: 'Innlogging påkrevd' });
@@ -769,7 +788,8 @@ app.get('/files/download/:pin/:bookId/:fileName', async (req, res) => {
   const key = hashPin(pin) + '/' + bookId + '/' + fileName;
   try {
     const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: key }));
-    res.setHeader('Content-Type', data.ContentType || 'application/octet-stream');
+    // Typen styres av filendelsen, aldri av opplasteren — ellers kan HTML vises som side på vårt domene
+    res.setHeader('Content-Type', isImage ? imageType[ext] : 'application/octet-stream');
     if (!isImage) res.setHeader('Content-Disposition', 'attachment; filename="' + fileName + '"');
     data.Body.pipe(res);
   } catch (err) {
@@ -793,7 +813,7 @@ function kindleAttachment(filename, content, contentType) {
 }
 
 // Send to Kindle - hent fra R2 og send via Nodemailer (Gmail)
-app.post('/send-to-kindle', requireAuth, upload.single('file'), async (req, res) => {
+app.post('/send-to-kindle', requireAuth, costLimiter, upload.single('file'), async (req, res) => {
   try {
     const { toEmail, bookTitle, pin, bookId, fileName } = req.body;
     if (!toEmail) return res.status(400).json({ ok: false, error: 'No target email' });
@@ -853,7 +873,7 @@ app.post('/send-to-kindle', requireAuth, upload.single('file'), async (req, res)
 });
 
 // AI chat proxy (non-streaming fallback)
-app.post('/ai-chat', requireAuth, async (req, res) => {
+app.post('/ai-chat', requireAuth, costLimiter, async (req, res) => {
   try {
     const { systemPrompt, messages } = req.body;
     if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ ok: false, error: 'No API key' });
@@ -930,7 +950,7 @@ async function askClaudeWithSearch(system, prompt, { maxSearches = 4, effort = '
 }
 
 // AI-sammendrag av én bok — websøk + metadata så den finner riktig bok (også norske/lite kjente titler)
-app.post('/ai-book-summary', requireAuth, async (req, res) => {
+app.post('/ai-book-summary', requireAuth, costLimiter, async (req, res) => {
   try {
     if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ ok: false, error: 'No API key' });
     const b = req.body || {};
@@ -1001,7 +1021,7 @@ async function googleCovers(query) {
 
 // AI-cover: Opus finner riktig utgave (ISBN) med websøk; bildene hentes fra Nasjonalbiblioteket,
 // Google Books og Open Library på ISBN (AI-en ser ikke bilder, så den skal ikke gjette bilde-URL-er)
-app.post('/ai-cover', requireAuth, async (req, res) => {
+app.post('/ai-cover', requireAuth, costLimiter, async (req, res) => {
   try {
     const b = req.body || {};
     const title = bookFieldClean(b.title);
@@ -1067,7 +1087,7 @@ app.post('/ai-cover', requireAuth, async (req, res) => {
 });
 
 // AI chat — streaming versjon (Server-Sent Events) for raskere oppfattet hastighet
-app.post('/ai-chat-stream', requireAuth, async (req, res) => {
+app.post('/ai-chat-stream', requireAuth, costLimiter, async (req, res) => {
   try {
     const { systemPrompt, messages } = req.body;
     if (!process.env.ANTHROPIC_API_KEY) return res.status(503).json({ ok: false, error: 'No API key' });

@@ -30310,8 +30310,8 @@ function renderKindleDeviceList() {
   el.innerHTML = list.map((d,i) => `
     <div style="display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--surface2);border-radius:6px;">
       <svg width="11" height="11" fill="none" stroke="var(--gold)" stroke-width="2" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12" y2="18.01"/></svg>
-      <span style="font-size:12px;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${d.name}</span>
-      <span style="font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100px;">${d.email}</span>
+      <span style="font-size:12px;color:var(--text);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(d.name)}</span>
+      <span style="font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100px;">${escHtml(d.email)}</span>
     </div>
   `).join('');
 }
@@ -30339,9 +30339,9 @@ function renderDeviceListEdit() {
     return `
     <div style="display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--surface2);border-radius:var(--r2);border:1px solid var(--border);flex-wrap:wrap;">
       <div style="flex:1 1 200px;min-width:0;">
-        <div style="font-size:13.5px;font-weight:500;color:var(--text);">${d.name}</div>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${d.email}</div>
-        <div style="font-size:11px;color:${assigned.length?'var(--gold)':'var(--muted2)'};margin-top:4px;">👁 Tilgang: ${accessLabel}</div>
+        <div style="font-size:13.5px;font-weight:500;color:var(--text);">${escHtml(d.name)}</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escHtml(d.email)}</div>
+        <div style="font-size:11px;color:${assigned.length?'var(--gold)':'var(--muted2)'};margin-top:4px;">👁 Tilgang: ${escHtml(accessLabel)}</div>
       </div>
       <button onclick="openDeviceAccessModal(${i})" style="padding:5px 10px;background:transparent;border:1px solid var(--border2);color:var(--text);border-radius:6px;font-size:11px;cursor:pointer;flex-shrink:0;">⚙ Tilgang</button>
       <button onclick="removeKindleDevice(${i})" style="padding:5px 10px;background:transparent;border:1px solid rgba(224,85,85,0.3);color:var(--red);border-radius:6px;font-size:11px;cursor:pointer;flex-shrink:0;">Slett</button>
@@ -30374,8 +30374,8 @@ async function openDeviceAccessModal(idx) {
     '<div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">Hvis ingen er huket av blir enheten <strong style="color:var(--gold)">felles</strong> for deg + alle gjester.</div>' +
     guests.map(g => `
       <label style="display:flex;align-items:center;gap:10px;padding:8px;background:var(--surface2);border-radius:6px;margin-bottom:6px;cursor:pointer;">
-        <input type="checkbox" value="${g.username}" ${assigned.has(g.username.toLowerCase())?'checked':''}>
-        <span style="flex:1;font-size:13px;">${g.label || g.username} <span style="color:var(--muted);font-size:11.5px;">(${g.username})</span></span>
+        <input type="checkbox" value="${escHtml(g.username)}" ${assigned.has(g.username.toLowerCase())?'checked':''}>
+        <span style="flex:1;font-size:13px;">${escHtml(g.label || g.username)} <span style="color:var(--muted);font-size:11.5px;">(${escHtml(g.username)})</span></span>
       </label>`).join('');
 }
 function closeDeviceAccessModal() {
@@ -30702,7 +30702,7 @@ function selectCoverAlt(idx) {
   pendingCoverUrl = alt.url;
   pendingCoverIsUpload = !!alt.upload;
   const thumbEl = document.getElementById('coverThumb');
-  thumbEl.innerHTML = `<img src="${alt.url}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
+  thumbEl.innerHTML = `<img src="${escHtml(alt.url)}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
   document.getElementById('coverStatus').textContent = alt.upload ? 'Omslag funnet med AI ✓' + (alt.source ? ' (' + alt.source + ')' : '') : 'Omslag funnet ✓';
   document.getElementById('coverStatus').style.color = 'var(--green)';
 
@@ -30710,7 +30710,7 @@ function selectCoverAlt(idx) {
   const altsEl = document.getElementById('coverAltBtns');
   altsEl.innerHTML = pendingCoverAlts.map((a,i) =>
     `<button onclick="selectCoverAlt(${i})" style="width:28px;height:42px;border-radius:4px;overflow:hidden;border:2px solid ${i===idx?'var(--gold)':'var(--border)'};padding:0;cursor:pointer;background:var(--surface2)">
-      <img src="${a.url}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
+      <img src="${escHtml(a.url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
     </button>`
   ).join('');
 }
@@ -31237,7 +31237,7 @@ async function processFile(file) {
           if (info?.coverUrl) {
             pendingCoverUrl = info.coverUrl;
             document.getElementById('coverThumb').innerHTML =
-              `<img src="${info.coverUrl}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
+              `<img src="${escHtml(info.coverUrl)}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
             document.getElementById('coverStatus').textContent = 'Omslag hentet ✓';
             document.getElementById('coverStatus').style.color = 'var(--green)';
           }
@@ -31251,8 +31251,8 @@ async function processFile(file) {
             if (!pendingCoverUrl) { pendingCoverUrl = alts[0].url; selectCoverAlt(0); }
             else {
               document.getElementById('coverAltBtns').innerHTML = alts.map((a,i) =>
-                `<button onclick="selectCoverAlt(${i})" style="width:28px;height:42px;border-radius:4px;overflow:hidden;border:2px solid ${i===0&&pendingCoverUrl===alts[0].url?'var(--gold)':'var(--border)'};padding:0;cursor:pointer;background:var(--surface2)" title="${a.title||''}">
-                  <img src="${a.url}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
+                `<button onclick="selectCoverAlt(${i})" style="width:28px;height:42px;border-radius:4px;overflow:hidden;border:2px solid ${i===0&&pendingCoverUrl===alts[0].url?'var(--gold)':'var(--border)'};padding:0;cursor:pointer;background:var(--surface2)" title="${escHtml(a.title)}">
+                  <img src="${escHtml(a.url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
                 </button>`
               ).join('');
             }
@@ -31296,7 +31296,7 @@ async function processFile(file) {
     if (info.coverUrl) {
       pendingCoverUrl = info.coverUrl;
       document.getElementById('coverThumb').innerHTML =
-        `<img src="${info.coverUrl}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
+        `<img src="${escHtml(info.coverUrl)}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;" onerror="this.style.display='none'">`;
       document.getElementById('coverStatus').textContent = 'Omslag hentet ✓';
       document.getElementById('coverStatus').style.color = 'var(--green)';
     }
@@ -31309,7 +31309,7 @@ async function processFile(file) {
         else {
           document.getElementById('coverAltBtns').innerHTML = alts.map((a,i) =>
             `<button onclick="selectCoverAlt(${i})" style="width:28px;height:42px;border-radius:4px;overflow:hidden;border:2px solid var(--border);padding:0;cursor:pointer;background:var(--surface2)">
-              <img src="${a.url}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
+              <img src="${escHtml(a.url)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.style.display='none'">
             </button>`
           ).join('');
         }
@@ -31402,8 +31402,8 @@ function openBookActions(id) {
   const [c1, c2] = genreColor(b.genre);
   coverFallback.style.background = 'linear-gradient(145deg,' + c1 + ',' + c2 + ')';
   coverFallback.innerHTML =
-    '<div style="font-family:\'Cormorant Garamond\',serif;font-size:18px;font-weight:700;color:var(--text);line-height:1.2;margin-bottom:8px;">' + (b.title || 'Ukjent') + '</div>' +
-    '<div style="font-size:12px;color:var(--muted);">' + (b.author || '') + '</div>';
+    '<div style="font-family:\'Cormorant Garamond\',serif;font-size:18px;font-weight:700;color:var(--text);line-height:1.2;margin-bottom:8px;">' + escHtml(b.title || 'Ukjent') + '</div>' +
+    '<div style="font-size:12px;color:var(--muted);">' + escHtml(b.author || '') + '</div>';
   if (b.coverUrl) {
     coverImg.style.display = '';
     coverFallback.style.display = 'none';
@@ -31681,7 +31681,7 @@ function openEditModal(id) {
   document.getElementById('fileLabel').textContent = b.fileName || '';
   document.getElementById('fileInput').value = '';
   if (b.coverUrl) {
-    document.getElementById('coverThumb').innerHTML = `<img src="${b.coverUrl}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;">`;
+    document.getElementById('coverThumb').innerHTML = `<img src="${escHtml(b.coverUrl)}" style="width:100%;height:100%;object-fit:cover;border-radius:5px;">`;
     document.getElementById('coverStatus').textContent = 'Lagret omslag';
     document.getElementById('coverStatus').style.color = 'var(--green)';
   } else {
@@ -31706,7 +31706,7 @@ function updateSeriesDatalist() {
   const dl = document.getElementById('seriesList');
   if (!dl) return;
   const unique = [...new Set(books.map(b => b.series).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'no'));
-  dl.innerHTML = unique.map(s => `<option value="${s}">`).join('');
+  dl.innerHTML = unique.map(s => `<option value="${escHtml(s)}">`).join('');
 }
 
 function toggleFinishedDate() {
@@ -31940,7 +31940,7 @@ function openKindleModal(id) {
 
   const kmCover = document.getElementById('kmCover');
   kmCover.innerHTML = b.coverUrl
-    ? `<img src="${b.coverUrl}" style="width:52px;height:78px;object-fit:cover;border-radius:6px;">`
+    ? `<img src="${escHtml(b.coverUrl)}" style="width:52px;height:78px;object-fit:cover;border-radius:6px;">`
     : `<div style="width:52px;height:78px;background:var(--surface3);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:22px;">📖</div>`;
 
   const hasFile = !!(b.fileData || b.r2Key);
@@ -32181,17 +32181,17 @@ function renderStars(r) {
 
 function coverHtml(b, w, h) {
   if (b.coverUrl) {
-    return `<img src="${b.coverUrl}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;cursor:${_selectMode?'pointer':'zoom-in'};"${_selectMode?'':' onclick="event.stopPropagation();showCoverZoom(this.src)"'} onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+    return `<img src="${escHtml(b.coverUrl)}" loading="lazy" decoding="async" style="width:100%;height:100%;object-fit:cover;display:block;cursor:${_selectMode?'pointer':'zoom-in'};"${_selectMode?'':' onclick="event.stopPropagation();showCoverZoom(this.src)"'} onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
     <div class="cover-fallback" style="display:none;${genreBg(b)}">
-      <div><div class="cover-fallback-genre">${b.genre||''}</div></div>
-      <div><div class="cover-fallback-rule"></div><div class="cover-fallback-t">${b.title}</div></div>
-      <div class="cover-fallback-a">${b.author}</div>
+      <div><div class="cover-fallback-genre">${escHtml(b.genre)}</div></div>
+      <div><div class="cover-fallback-rule"></div><div class="cover-fallback-t">${escHtml(b.title)}</div></div>
+      <div class="cover-fallback-a">${escHtml(b.author)}</div>
     </div>`;
   }
   return `<div class="cover-fallback" style="${genreBg(b)}">
-    <div><div class="cover-fallback-genre">${b.genre||''}</div></div>
-    <div><div class="cover-fallback-rule"></div><div class="cover-fallback-t">${b.title}</div></div>
-    <div class="cover-fallback-a">${b.author}</div>
+    <div><div class="cover-fallback-genre">${escHtml(b.genre)}</div></div>
+    <div><div class="cover-fallback-rule"></div><div class="cover-fallback-t">${escHtml(b.title)}</div></div>
+    <div class="cover-fallback-a">${escHtml(b.author)}</div>
   </div>`;
 }
 
@@ -32245,11 +32245,11 @@ function render() {
     hero.innerHTML = `
       <div class="sec-hdr"><span class="sec-title">Fortsett å lese</span></div>
       <div class="hero-card" onclick="openBookActions(${b.id})">
-        <div class="hero-cover" style="background:linear-gradient(145deg,${genreColor(b.genre)[0]},${genreColor(b.genre)[1]});">${b.coverUrl?`<img src="${b.coverUrl}" style="width:100%;height:100%;object-fit:cover;border-radius:7px;position:absolute;inset:0;" onerror="this.style.display='none'">`:''}</div>
+        <div class="hero-cover" style="background:linear-gradient(145deg,${genreColor(b.genre)[0]},${genreColor(b.genre)[1]});">${b.coverUrl?`<img src="${escHtml(b.coverUrl)}" style="width:100%;height:100%;object-fit:cover;border-radius:7px;position:absolute;inset:0;" onerror="this.style.display='none'">`:''}</div>
         <div class="hero-info">
           <div class="hero-tag">📖 Leser nå</div>
-          <div class="hero-t">${b.title}</div>
-          <div class="hero-a">${b.author}${b.genre?' · '+b.genre:''}${b.year?' · '+b.year:''}</div>
+          <div class="hero-t">${escHtml(b.title)}</div>
+          <div class="hero-a">${escHtml(b.author)}${escHtml((b.genre?' · '+b.genre:'')+(b.year?' · '+b.year:''))}</div>
           <div class="prog-label"><span>Fremgang</span><span class="prog-quick-clickable" title="Klikk for å oppdatere fremgang" onclick="openQuickProgress(${b.id}, event)">${effectiveProgress(b)}%</span></div>
           <div class="prog-bar" title="Klikk for å oppdatere fremgang" style="cursor:pointer;" onclick="openQuickProgress(${b.id}, event)"><div class="prog-fill" style="width:${effectiveProgress(b)}%"></div></div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
@@ -32286,7 +32286,7 @@ function render() {
   const activeLabel = seriesFilter || authorFilter || genreFilter || readFilterLabel;
   let pillsHtml = `<button class="filter-mobile-btn ${anyFilter?'has-filter':''}" onclick="openFilterModal()">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
-    Filtrer${activeLabel ? ` <span class="filter-mobile-chip">${activeLabel}</span>` : ''}
+    Filtrer${activeLabel ? ` <span class="filter-mobile-chip">${escHtml(activeLabel)}</span>` : ''}
   </button>`;
   // År-rad i "Lest"-fanen
   if (view === 'done') {
@@ -32296,7 +32296,7 @@ function render() {
       pillsHtml += `<div class="pills-row" style="margin-bottom:6px;"><div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">`;
       pillsHtml += `<span class="filter-label">År</span>`;
       pillsHtml += `<button class="pill ${!window._yearFilter?'active':''}" onclick="setYearFilter(null)">Alle</button>`;
-      pillsHtml += years.map(y => `<button class="pill ${window._yearFilter===y?'active':''}" onclick="setYearFilter('${y}')">${y}</button>`).join('');
+      pillsHtml += years.map(y => `<button class="pill ${window._yearFilter===y?'active':''}" onclick="setYearFilter(${jsArg(y)})">${escHtml(y)}</button>`).join('');
       pillsHtml += `</div></div>`;
     }
   }
@@ -32313,7 +32313,7 @@ function render() {
   // Sjanger-rad
   pillsHtml += `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">`;
   pillsHtml += `<button class="pill ${!anyFilter?'active':''}" onclick="clearFilters()">Alle</button>`;
-  pillsHtml += genres.map(g=>`<button class="pill ${genreFilter===g?'active':''}" onclick="setGenre('${g}')">${g}</button>`).join('');
+  pillsHtml += genres.map(g=>`<button class="pill ${genreFilter===g?'active':''}" onclick="setGenre(${jsArg(g)})">${escHtml(g)}</button>`).join('');
   pillsHtml += `</div>`;
 
   // Serie-rad — compact eller full + "Bøker uten serie"
@@ -32323,7 +32323,7 @@ function render() {
     const visibleSeries = showAll ? seriesSorted : seriesSorted.slice(0, COMPACT_LIMIT);
     pillsHtml += `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">`;
     pillsHtml += `<span class="filter-label">Serie</span>`;
-    pillsHtml += visibleSeries.map(s=>`<button class="pill ${seriesFilter===s?'active':''}" onclick="setSeries('${s.replace(/'/g,"\\'")}')">📚 ${s}</button>`).join('');
+    pillsHtml += visibleSeries.map(s=>`<button class="pill ${seriesFilter===s?'active':''}" onclick="setSeries(${jsArg(s)})">📚 ${escHtml(s)}</button>`).join('');
     if (noSeriesCount > 0) {
       pillsHtml += `<button class="pill ${seriesFilter==='__none__'?'active':''}" onclick="setSeries('__none__')">📕 Bøker uten serie</button>`;
     }
@@ -32342,7 +32342,7 @@ function render() {
     const visibleAuthors = showAll ? authorsSorted : authorsSorted.slice(0, COMPACT_LIMIT);
     pillsHtml += `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">`;
     pillsHtml += `<span class="filter-label">Forfatter</span>`;
-    pillsHtml += visibleAuthors.map(a=>`<button class="pill ${authorFilter===a?'active':''}" onclick="setAuthor('${a.replace(/'/g,"\\'")}')">✍️ ${a}</button>`).join('');
+    pillsHtml += visibleAuthors.map(a=>`<button class="pill ${authorFilter===a?'active':''}" onclick="setAuthor(${jsArg(a)})">✍️ ${escHtml(a)}</button>`).join('');
     if (!showAll) {
       const remaining = authorsSorted.length - COMPACT_LIMIT;
       pillsHtml += `<button class="pill" style="background:transparent;color:var(--muted);" onclick="window._showAllAuthors=true;render()">+${remaining} til</button>`;
@@ -32356,11 +32356,11 @@ function render() {
   if (seriesFilter) {
     const missing = window._readOnly ? [] : detectMissingSeriesBooks(seriesFilter);
     pillsHtml += `<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">`;
-    pillsHtml += `<button class="pill" style="background:var(--gold-dim);border-color:var(--accent);color:var(--accent);" onclick="showSeriesGuide('${seriesFilter.replace(/'/g,"\\'")}')">📖 AI-leseguide</button>`;
+    pillsHtml += `<button class="pill" style="background:var(--gold-dim);border-color:var(--accent);color:var(--accent);" onclick="showSeriesGuide(${jsArg(seriesFilter)})">📖 AI-leseguide</button>`;
     if (missing.length) {
       pillsHtml += `<span style="font-size:12px;color:var(--muted);">Mangler #${missing.join(', #')}</span>`;
       missing.slice(0, 5).forEach(num => {
-        pillsHtml += `<button class="pill" onclick="addMissingBookToWishlist('${seriesFilter.replace(/'/g,"\\'")}', ${num}, this)">+ #${num} på ønskelisten</button>`;
+        pillsHtml += `<button class="pill" onclick="addMissingBookToWishlist(${jsArg(seriesFilter)}, ${num}, this)">+ #${num} på ønskelisten</button>`;
       });
     }
     pillsHtml += `</div>`;
@@ -32389,14 +32389,14 @@ function render() {
       <div class="bk lv-item ${_selectedIds.has(b.id)?'is-selected':''}" data-bookid="${b.id}">
         <div class="bk-cover-wrap${effectiveStatus(b)==='done'?' is-done':''}" onclick="${_selectMode?'toggleBookSelection('+b.id+')':'openBookActions('+b.id+')'}">${_selectMode?`<span class="bk-select-mark">${_selectedIds.has(b.id)?'✓':''}</span>`:''}${coverHtml(b)}</div>
         <div class="lv-info" onclick="${_selectMode?'toggleBookSelection('+b.id+')':'openBookActions('+b.id+')'}">
-          <div class="lv-t">${b.title}</div>
-          <div class="lv-a">${b.author}</div>
-          ${b.series?`<div class="serie-badge" style="margin-top:3px;">📚 ${b.series}${b.seriesNum?' #'+b.seriesNum:''}</div>`:''}
+          <div class="lv-t">${escHtml(b.title)}</div>
+          <div class="lv-a">${escHtml(b.author)}</div>
+          ${b.series?`<div class="serie-badge" style="margin-top:3px;">📚 ${escHtml(b.series)}${b.seriesNum?' #'+escHtml(b.seriesNum):''}</div>`:''}
           ${renderStars(b.rating)}
         </div>
         <div class="lv-meta">
-          ${b.genre?`<span class="lv-tag">${b.genre}</span>`:''}
-          ${b.year?`<span style="font-size:12px;color:var(--muted)">${b.year}</span>`:''}
+          ${b.genre?`<span class="lv-tag">${escHtml(b.genre)}</span>`:''}
+          ${b.year?`<span style="font-size:12px;color:var(--muted)">${escHtml(b.year)}</span>`:''}
           ${effectiveStatus(b)==='reading'?`<span class="lv-prog prog-quick-clickable" title="Klikk for å oppdatere fremgang" onclick="openQuickProgress(${b.id}, event)">${effectiveProgress(b)}%</span>`:''}
           <div class="lv-btns">
             ${window._readOnly?'':'<button class="lv-ic-btn" onclick="openEditModal('+b.id+')">✏️ Rediger</button>'}
@@ -32420,9 +32420,9 @@ function render() {
           </div>
           ${effectiveStatus(b)==='reading'?`<div class="prog-mini" title="Klikk for å oppdatere fremgang" style="cursor:pointer;" onclick="event.stopPropagation();openQuickProgress(${b.id}, event)"><div class="prog-mini-fill" style="width:${effectiveProgress(b)}%"></div></div>`:''}
         </div>
-        <div class="bk-t">${b.title}</div>
-        <div class="bk-a">${b.author}</div>
-        ${b.series?`<div class="serie-badge">📚 ${b.series}${b.seriesNum?' #'+b.seriesNum:''}</div>`:''}
+        <div class="bk-t">${escHtml(b.title)}</div>
+        <div class="bk-a">${escHtml(b.author)}</div>
+        ${b.series?`<div class="serie-badge">📚 ${escHtml(b.series)}${b.seriesNum?' #'+escHtml(b.seriesNum):''}</div>`:''}
         ${renderStars(b.rating)}
       </div>
     `).join('');
@@ -32688,7 +32688,7 @@ function renderBatchQueue() {
       loading: '⏳ Leser metadata…',
       pending: '⏳ Venter…',
       ready:   '✓ Klar til lagring',
-      error:   '⚠️ ' + (item.error || 'Ukjent feil'),
+      error:   '⚠️ ' + escHtml(item.error || 'Ukjent feil'),
     }[item.status] || '';
     if (item.duplicateOfId && item.status === 'ready') {
       const action = item.duplicateAction || 'replace';
@@ -32703,7 +32703,7 @@ function renderBatchQueue() {
     const pub    = m?.publisher ? ' · ' + m.publisher : '';
 
     const coverHtml = m?.coverDataUrl
-      ? '<img src="' + m.coverDataUrl + '" style="width:100%;height:100%;object-fit:cover;">'
+      ? '<img src="' + escHtml(m.coverDataUrl) + '" style="width:100%;height:100%;object-fit:cover;">'
       : '📖';
 
     return '<div class="batch-item ' + item.status + (item.duplicateOfId ? ' dup' : '') + '" id="bi-' + item.id + '">' +
@@ -32725,6 +32725,9 @@ function renderBatchQueue() {
 function escHtml(s) {
   return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
+
+// Trygg tekst-parameter i onclick="…" (bok-felt kan komme fra ukjente EPUB-filer)
+function jsArg(s) { return escHtml(JSON.stringify(String(s ?? ''))); }
 
 async function processBatchMetadata() {
   // Process pending items one by one (avoid overwhelming memory)
@@ -33249,7 +33252,7 @@ function openFilterModal() {
         ${items.map(v => {
           const active = current === v;
           const lbl = formatter ? formatter(v) : v;
-          return `<button class="pill ${active?'active':''}" onclick="${onClick}('${String(v).replace(/'/g,"\\'")}');closeFilterModal()">${lbl}</button>`;
+          return `<button class="pill ${active?'active':''}" onclick="${onClick}(${jsArg(v)});closeFilterModal()">${escHtml(lbl)}</button>`;
         }).join('')}
       </div>
     </div>`;
@@ -33477,7 +33480,7 @@ async function openReader(bookId) {
 
   } catch(e) {
     document.getElementById('readerProgress').textContent = '';
-    area.innerHTML = '<div style="padding:40px;text-align:center;color:var(--red);">⚠️ Kunne ikke åpne boken: ' + (e.message || e) + '</div>';
+    area.innerHTML = '<div style="padding:40px;text-align:center;color:var(--red);">⚠️ Kunne ikke åpne boken: ' + escHtml(e.message || e) + '</div>';
   }
 }
 
@@ -33643,7 +33646,7 @@ async function fillBookFromIsbn(isbn) {
   if (info.mappedGenre && info.mappedGenre !== 'Annet') document.getElementById('fGenre').value = info.mappedGenre;
   if (info.coverUrl) {
     pendingCoverUrl = info.coverUrl;
-    document.getElementById('coverThumb').innerHTML = '<img src="' + info.coverUrl + '" style="width:100%;height:100%;object-fit:cover;border-radius:5px;">';
+    document.getElementById('coverThumb').innerHTML = '<img src="' + escHtml(info.coverUrl) + '" style="width:100%;height:100%;object-fit:cover;border-radius:5px;">';
     document.getElementById('coverStatus').textContent = 'Omslag funnet ✓';
     document.getElementById('coverStatus').style.color = 'var(--green)';
   }
@@ -34137,7 +34140,7 @@ async function openBackupModal() {
       </div>`;
     }).join('');
   } catch(e) {
-    listEl.innerHTML = '<em style="color:var(--red);">Feil: ' + (e.message || e) + '</em>';
+    listEl.innerHTML = '<em style="color:var(--red);">Feil: ' + escHtml(e.message || e) + '</em>';
   }
 }
 function closeBackupModal() {
@@ -34788,7 +34791,7 @@ async function loadGuestLinks() {
     el.innerHTML = userGuests.map(g => {
       var date = g.created ? new Date(g.created).toLocaleDateString('no') : '';
       return '<div style="display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid var(--border);">' +
-        '<span style="flex:1;font-size:11px;color:var(--text);">' + (g.label || g.username) + ' <span style="color:var(--muted);">(' + g.username + ')</span></span>' +
+        '<span style="flex:1;font-size:11px;color:var(--text);">' + escHtml(g.label || g.username) + ' <span style="color:var(--muted);">(' + escHtml(g.username) + ')</span></span>' +
         '<span style="font-size:10px;color:var(--muted);">' + date + '</span>' +
         '<button onclick="deleteGuestUser(\'' + g.username.replace(/'/g, "\\'") + '\')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:13px;padding:0 2px;" title="Fjern gjest">✕</button>' +
         '</div>';
@@ -35127,8 +35130,9 @@ async function doChangePassword() {
     });
     const j = await r.json();
     if (!r.ok || !j.ok) { status.textContent = j.error || 'Feil'; status.style.color = 'var(--red)'; return; }
+    if (j.token) { window._authToken = j.token; localStorage.setItem('bibliothek_authToken', j.token); }
     closeChangePasswordModal();
-    showToast('🔒 Passord endret');
+    showToast('🔒 Passord endret — andre enheter er logget ut');
   } catch(e) {
     status.textContent = e.message || 'Feil';
     status.style.color = 'var(--red)';
