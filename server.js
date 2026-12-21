@@ -7,6 +7,7 @@ const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+const totp = require('./totp');
 
 const app = express();
 app.set('trust proxy', 1); // nødvendig for rate limiting bak Render sin proxy
@@ -90,6 +91,24 @@ function hashPin(pin) {
 // passwordHash = scrypt(password, salt, 64) i hex
 // libraryKey = identifikator brukt som R2-prefix for biblioteket (bevarer eksisterende PIN-data ved migrering)
 const sessionStore = new Map(); // token -> { username, libraryKey, expiresAt }
+// 2FA: kortvarige utfordringer mellom passord-steg og kode-steg (5 min)
+const twofaChallenges = new Map(); // challenge -> { username, expiresAt }
+const TWOFA_CHALLENGE_MS = 5 * 60 * 1000;
+function newChallenge(username) {
+  for (const [c, v] of twofaChallenges) if (v.expiresAt < Date.now()) twofaChallenges.delete(c);
+  const c = crypto.randomBytes(32).toString('base64url');
+  twofaChallenges.set(c, { username, expiresAt: Date.now() + TWOFA_CHALLENGE_MS });
+  return c;
+}
+async function issueSession(user) {
+  const isGuest = !!user.readOnlyForLibraryKey;
+  const libraryKey = isGuest ? user.readOnlyForLibraryKey : user.libraryKey;
+  const token = makeToken();
+  const sessionData = { username: user.username, libraryKey, readOnly: isGuest, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS };
+  sessionStore.set(token, sessionData);
+  await persistSession(token, sessionData);
+  return { ok: true, token, username: user.username, libraryKey, readOnly: isGuest };
+}
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 1 år
 
 function sessionR2Key(token) {
@@ -193,7 +212,7 @@ function touchSession(token, session) {
 // Rate limiter for autentiseringsendepunkter
 const authLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 10,
+  max: parseInt(process.env.AUTH_RATE_MAX) || 10,
   message: { ok: false, error: 'For mange forsøk. Prøv igjen om ett minutt.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -381,14 +400,10 @@ app.post('/auth/login', authLimiter, async (req, res) => {
     if (!verifyPassword(password, user.salt, user.passwordHash)) {
       return res.status(401).json({ ok: false, error: 'Feil brukernavn eller passord' });
     }
-    // Gjester: libraryKey peker på eierens bibliotek + readOnly-flagg
-    const isGuest = !!user.readOnlyForLibraryKey;
-    const libraryKey = isGuest ? user.readOnlyForLibraryKey : user.libraryKey;
-    const token = makeToken();
-    const sessionData = { username: user.username, libraryKey, readOnly: isGuest, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS };
-    sessionStore.set(token, sessionData);
-    await persistSession(token, sessionData);
-    res.json({ ok: true, token, username: user.username, libraryKey, readOnly: isGuest });
+    if (user.totpEnabled) {
+      return res.json({ ok: true, need2fa: true, challenge: newChallenge(user.username) });
+    }
+    res.json(await issueSession(user));
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
   }
@@ -484,6 +499,83 @@ app.delete('/auth/guest/:username', requireAuth, authLimiter, async (req, res) =
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
   }
+});
+
+// ── TOFAKTOR (TOTP) ──
+// POST /auth/2fa/login — andre steg: {challenge, code}
+app.post('/auth/2fa/login', authLimiter, async (req, res) => {
+  try {
+    const { challenge, code } = req.body || {};
+    const ch = challenge && twofaChallenges.get(challenge);
+    if (!ch || ch.expiresAt < Date.now()) { if (challenge) twofaChallenges.delete(challenge); return res.status(401).json({ ok: false, error: 'Utfordringen er utløpt — logg inn på nytt' }); }
+    const user = await loadUser(ch.username);
+    if (!user || !user.totpEnabled) { twofaChallenges.delete(challenge); return res.status(401).json({ ok: false, error: 'Ugyldig' }); }
+    const clean = String(code || '').replace(/\s/g, '');
+    let ok = totp.verifyTotp(user.totpSecret, clean);
+    if (!ok && /^[0-9A-Fa-f]{5}-?[0-9A-Fa-f]{5}$/.test(clean)) {
+      // Reservekode: brukes opp
+      const h = totp.hashBackup(clean);
+      const idx = (user.totpBackup || []).indexOf(h);
+      if (idx >= 0) { user.totpBackup.splice(idx, 1); await saveUser(user); ok = true; }
+    }
+    if (!ok) return res.status(401).json({ ok: false, error: 'Feil kode' });
+    twofaChallenges.delete(challenge);
+    res.json(await issueSession(user));
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// POST /auth/2fa/setup — start registrering (krever innlogging). Lagrer midlertidig hemmelighet.
+app.post('/auth/2fa/setup', requireAuth, authLimiter, async (req, res) => {
+  try {
+    const user = await loadUser(req.session.username);
+    if (!user) return res.status(404).json({ ok: false, error: 'Bruker ikke funnet' });
+    if (user.totpEnabled) return res.status(409).json({ ok: false, error: 'Tofaktor er allerede på' });
+    const secret = totp.newSecret();
+    user.totpPending = secret;
+    await saveUser(user);
+    res.json({ ok: true, secret, otpauth: totp.otpauthUri(secret, user.username, 'minebøker.no') });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// POST /auth/2fa/enable — {code}: bekreft at appen virker, slå på, returner reservekoder én gang
+app.post('/auth/2fa/enable', requireAuth, authLimiter, async (req, res) => {
+  try {
+    const user = await loadUser(req.session.username);
+    if (!user) return res.status(404).json({ ok: false, error: 'Bruker ikke funnet' });
+    if (user.totpEnabled) return res.status(409).json({ ok: false, error: 'Tofaktor er allerede på' });
+    if (!user.totpPending) return res.status(400).json({ ok: false, error: 'Start oppsett først' });
+    if (!totp.verifyTotp(user.totpPending, String(req.body?.code || ''))) return res.status(401).json({ ok: false, error: 'Feil kode — sjekk at klokka på telefonen er riktig' });
+    const codes = totp.newBackupCodes();
+    user.totpSecret = user.totpPending;
+    user.totpEnabled = true;
+    user.totpBackup = codes.map(totp.hashBackup);
+    delete user.totpPending;
+    await saveUser(user);
+    res.json({ ok: true, backupCodes: codes });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// POST /auth/2fa/disable — {password, code}: krever både passord og gyldig kode/reservekode
+app.post('/auth/2fa/disable', requireAuth, authLimiter, async (req, res) => {
+  try {
+    const user = await loadUser(req.session.username);
+    if (!user) return res.status(404).json({ ok: false, error: 'Bruker ikke funnet' });
+    if (!user.totpEnabled) return res.json({ ok: true });
+    if (!verifyPassword(String(req.body?.password || ''), user.salt, user.passwordHash)) return res.status(401).json({ ok: false, error: 'Feil passord' });
+    const clean = String(req.body?.code || '').replace(/\s/g, '');
+    let ok = totp.verifyTotp(user.totpSecret, clean);
+    if (!ok && /^[0-9A-Fa-f]{5}-?[0-9A-Fa-f]{5}$/.test(clean)) ok = (user.totpBackup || []).includes(totp.hashBackup(clean));
+    if (!ok) return res.status(401).json({ ok: false, error: 'Feil kode' });
+    delete user.totpSecret; delete user.totpEnabled; delete user.totpBackup; delete user.totpPending;
+    await saveUser(user);
+    res.json({ ok: true });
+  } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
+});
+
+// GET /auth/2fa/status — {enabled, backupLeft}
+app.get('/auth/2fa/status', requireAuth, async (req, res) => {
+  const user = await loadUser(req.session.username);
+  res.json({ ok: true, enabled: !!user?.totpEnabled, backupLeft: (user?.totpBackup || []).length });
 });
 
 // POST /auth/change-password — body: {username, oldPassword, newPassword}

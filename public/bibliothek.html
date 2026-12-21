@@ -29353,6 +29353,14 @@ font-family: 'Source Sans Pro'
       <button class="login-btn" onclick="doUserRegister()">Lag bruker</button>
     </div>
 
+    <!-- Tofaktor-steg -->
+    <div id="loginPanel2fa" style="display:none;">
+      <div style="font-size:13px;color:var(--muted);margin-bottom:10px;">Skriv inn 6-sifret kode fra autentiseringsappen din (eller en reservekode).</div>
+      <input class="login-input" id="login2faCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" onkeydown="if(event.key==='Enter')submit2faLogin()">
+      <button class="login-btn" onclick="submit2faLogin()">Bekreft</button>
+      <button class="login-btn" style="background:transparent;color:var(--muted);border:1px solid var(--border);margin-top:6px;" onclick="cancel2faLogin()">Avbryt</button>
+    </div>
+
     <div id="loginStatus"></div>
   </div>
 </div>
@@ -29508,6 +29516,7 @@ font-family: 'Source Sans Pro'
       Innlogget som <strong id="userDisplayName" style="color:var(--accent);"></strong>
     </div>
     <div id="upUserAuthBtns" style="display:none;flex-direction:column;gap:6px;margin-bottom:10px;">
+      <button class="user-panel-switch-btn" onclick="open2faModal()">🛡 Tofaktor (2FA) <span id="up2faState" style="color:var(--muted);font-size:11px;"></span></button>
       <button class="user-panel-switch-btn" onclick="openChangePasswordModal()">🔒 Endre passord</button>
       <button class="user-panel-switch-btn" onclick="logoutUser()">🚪 Logg ut</button>
     </div>
@@ -30038,6 +30047,50 @@ font-family: 'Source Sans Pro'
       <button class="btn-cancel" onclick="closeChangePasswordModal()">Avbryt</button>
       <button class="btn-save" onclick="doChangePassword()">Lagre</button>
     </div>
+  </div>
+</div>
+
+<!-- Tofaktor (2FA) -->
+<div class="backdrop" id="twofaModal" onclick="if(event.target===this)close2faModal()">
+  <div class="modal" style="max-width:400px;">
+    <div class="modal-hdr"><h2>Tofaktor (2FA)</h2><button class="modal-close" onclick="close2faModal()">✕</button></div>
+
+    <!-- Når av: oppsett -->
+    <div id="twofaSetup" style="display:none;">
+      <p style="font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:12px;">Skann QR-koden med en autentiseringsapp (Google Authenticator, Aegis, 1Password e.l.), og skriv inn koden appen viser for å slå på.</p>
+      <div id="twofaQr" style="display:flex;justify-content:center;margin-bottom:10px;min-height:180px;align-items:center;"></div>
+      <div style="font-size:11px;color:var(--muted);text-align:center;margin-bottom:4px;">Kan ikke skanne? Skriv inn denne nøkkelen manuelt:</div>
+      <div id="twofaSecret" style="font-family:monospace;font-size:13px;text-align:center;word-break:break-all;background:var(--surface2);border-radius:6px;padding:8px;margin-bottom:12px;"></div>
+      <div class="fg"><label class="fl">Kode fra appen</label><input class="fi" id="twofaSetupCode" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" onkeydown="if(event.key==='Enter')do2faEnable()"></div>
+      <div id="twofaSetupStatus" style="font-size:12px;color:var(--red);min-height:18px;margin-bottom:8px;"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn-cancel" onclick="close2faModal()">Avbryt</button>
+        <button class="btn-save" onclick="do2faEnable()">Slå på</button>
+      </div>
+    </div>
+
+    <!-- Reservekoder (vises én gang) -->
+    <div id="twofaBackup" style="display:none;">
+      <p style="font-size:13px;color:var(--text);line-height:1.5;margin-bottom:6px;">✅ Tofaktor er på. Lagre disse reservekodene et trygt sted — hver kan brukes én gang hvis du mister telefonen.</p>
+      <div id="twofaBackupCodes" style="font-family:monospace;font-size:14px;background:var(--surface2);border-radius:8px;padding:12px;margin:10px 0;letter-spacing:0.05em;line-height:1.9;"></div>
+      <button class="btn-save" style="width:100%;" onclick="close2faModal()">Jeg har lagret kodene</button>
+    </div>
+
+    <!-- Når på: status + avslå -->
+    <div id="twofaOn" style="display:none;">
+      <p style="font-size:13px;color:var(--text);margin-bottom:4px;">🛡 Tofaktor er <b>på</b> for kontoen din.</p>
+      <p id="twofaBackupLeft" style="font-size:12px;color:var(--muted);margin-bottom:14px;"></p>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">For å slå av, bekreft med passord og en kode:</div>
+      <div class="fg"><label class="fl">Passord</label><input class="fi" id="twofaOffPw" type="password" autocomplete="current-password"></div>
+      <div class="fg"><label class="fl">Kode eller reservekode</label><input class="fi" id="twofaOffCode" type="text" inputmode="numeric" autocomplete="one-time-code" onkeydown="if(event.key==='Enter')do2faDisable()"></div>
+      <div id="twofaOffStatus" style="font-size:12px;color:var(--red);min-height:18px;margin-bottom:8px;"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn-cancel" onclick="close2faModal()">Lukk</button>
+        <button class="btn-save" style="background:var(--red);border-color:var(--red);" onclick="do2faDisable()">Slå av 2FA</button>
+      </div>
+    </div>
+
+    <div id="twofaLoading" style="text-align:center;color:var(--muted);padding:20px;">Laster…</div>
   </div>
 </div>
 
@@ -34940,7 +34993,7 @@ function updateUserPanel() {
     dot.className = 'user-panel-status-dot';
     txt.textContent = window._username ? ('Tilkoblet som ' + window._username) : 'Tilkoblet som eier';
     ownerSec.style.display = '';
-    if (window._username) loadGuestLinks();
+    if (window._username) { loadGuestLinks(); update2faState(); }
   }
   updateUserDisplay();
 }
@@ -35002,10 +35055,156 @@ async function doUserLogin() {
     });
     const j = await r.json();
     if (!r.ok || !j.ok) { setLoginStatus('✗ ' + (j.error || 'Feil ved innlogging'), 'var(--red)'); return; }
+    if (j.need2fa) { show2faLoginStep(j.challenge); return; }
     await applyAuthSession(j);
   } catch(e) {
     setLoginStatus('✗ Kunne ikke nå server: ' + (e.message || e), 'var(--red)');
   }
+}
+
+let _pending2faChallenge = null;
+function show2faLoginStep(challenge) {
+  _pending2faChallenge = challenge;
+  document.getElementById('loginPanelLogin').style.display = 'none';
+  const reg = document.getElementById('loginPanelRegister'); if (reg) reg.style.display = 'none';
+  const tabs = document.getElementById('loginTabs'); if (tabs) tabs.style.display = 'none';
+  document.getElementById('loginPanel2fa').style.display = '';
+  setLoginStatus('');
+  const inp = document.getElementById('login2faCode'); inp.value = ''; inp.focus();
+}
+function cancel2faLogin() {
+  _pending2faChallenge = null;
+  document.getElementById('loginPanel2fa').style.display = 'none';
+  document.getElementById('loginPanelLogin').style.display = '';
+  const tabs = document.getElementById('loginTabs'); if (tabs) tabs.style.display = '';
+  setLoginStatus('');
+}
+async function submit2faLogin() {
+  if (!_pending2faChallenge) return;
+  const code = document.getElementById('login2faCode').value.trim();
+  if (!code) { setLoginStatus('Skriv inn koden', 'var(--red)'); return; }
+  const server = getServerUrl();
+  setLoginStatus('Bekrefter…', 'var(--gold)');
+  try {
+    const r = await fetch(server + '/auth/2fa/login', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ challenge: _pending2faChallenge, code }),
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) {
+      setLoginStatus('✗ ' + (j.error || 'Feil kode'), 'var(--red)');
+      if (r.status === 401 && /utløpt/.test(j.error || '')) cancel2faLogin();
+      return;
+    }
+    _pending2faChallenge = null;
+    document.getElementById('loginPanel2fa').style.display = 'none';
+    document.getElementById('loginPanelLogin').style.display = '';
+    const tabs = document.getElementById('loginTabs'); if (tabs) tabs.style.display = '';
+    await applyAuthSession(j);
+  } catch(e) {
+    setLoginStatus('✗ Kunne ikke nå server: ' + (e.message || e), 'var(--red)');
+  }
+}
+
+// ── TOFAKTOR-INNSTILLINGER ──
+let _qrLibLoaded = false;
+async function loadQrLib() {
+  if (_qrLibLoaded || window.QRCode) { _qrLibLoaded = true; return; }
+  await new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js';
+    s.onload = res; s.onerror = () => rej(new Error('qr'));
+    document.head.appendChild(s);
+  });
+  _qrLibLoaded = true;
+}
+function _show2faPane(id) {
+  ['twofaSetup','twofaBackup','twofaOn','twofaLoading'].forEach(x => document.getElementById(x).style.display = x === id ? '' : 'none');
+}
+async function open2faModal() {
+  closeUserPanel();
+  if (!window._username || window._readOnly) { showToast('Logg inn som eier først'); return; }
+  document.getElementById('twofaModal').classList.add('open');
+  _show2faPane('twofaLoading');
+  const server = getServerUrl();
+  try {
+    const r = await fetch(server + '/auth/2fa/status', { headers: authHdr() });
+    const j = await r.json();
+    if (j.enabled) {
+      document.getElementById('twofaBackupLeft').textContent = 'Reservekoder igjen: ' + j.backupLeft;
+      document.getElementById('twofaOffPw').value = '';
+      document.getElementById('twofaOffCode').value = '';
+      document.getElementById('twofaOffStatus').textContent = '';
+      _show2faPane('twofaOn');
+    } else {
+      await do2faSetup();
+    }
+  } catch(e) { _show2faPane('twofaLoading'); document.getElementById('twofaLoading').textContent = 'Kunne ikke nå server'; }
+}
+async function do2faSetup() {
+  const server = getServerUrl();
+  _show2faPane('twofaLoading');
+  try {
+    const r = await fetch(server + '/auth/2fa/setup', { method: 'POST', headers: authHdr() });
+    const j = await r.json();
+    if (!r.ok || !j.ok) { _show2faPane('twofaLoading'); document.getElementById('twofaLoading').textContent = j.error || 'Feil'; return; }
+    document.getElementById('twofaSecret').textContent = j.secret;
+    document.getElementById('twofaSetupCode').value = '';
+    document.getElementById('twofaSetupStatus').textContent = '';
+    _show2faPane('twofaSetup');
+    const qr = document.getElementById('twofaQr'); qr.innerHTML = '';
+    try {
+      await loadQrLib();
+      const canvas = document.createElement('canvas');
+      await window.QRCode.toCanvas(canvas, j.otpauth, { width: 180, margin: 1 });
+      qr.appendChild(canvas);
+    } catch(_) {
+      qr.innerHTML = '<div style="font-size:12px;color:var(--muted);text-align:center;">Kunne ikke lage QR-kode — bruk nøkkelen nedenfor manuelt.</div>';
+    }
+    document.getElementById('twofaSetupCode').focus();
+  } catch(e) { _show2faPane('twofaLoading'); document.getElementById('twofaLoading').textContent = 'Kunne ikke nå server'; }
+}
+async function do2faEnable() {
+  const code = document.getElementById('twofaSetupCode').value.trim();
+  const st = document.getElementById('twofaSetupStatus');
+  if (!code) { st.textContent = 'Skriv inn koden fra appen'; return; }
+  st.style.color = 'var(--muted)'; st.textContent = 'Slår på…';
+  const server = getServerUrl();
+  try {
+    const r = await fetch(server + '/auth/2fa/enable', { method: 'POST', headers: authJsonHdr(), body: JSON.stringify({ code }) });
+    const j = await r.json();
+    if (!r.ok || !j.ok) { st.style.color = 'var(--red)'; st.textContent = j.error || 'Feil'; return; }
+    document.getElementById('twofaBackupCodes').innerHTML = j.backupCodes.map(c => '<div>' + escHtml(c) + '</div>').join('');
+    _show2faPane('twofaBackup');
+    update2faState();
+  } catch(e) { st.style.color = 'var(--red)'; st.textContent = e.message || 'Feil'; }
+}
+async function do2faDisable() {
+  const password = document.getElementById('twofaOffPw').value;
+  const code = document.getElementById('twofaOffCode').value.trim();
+  const st = document.getElementById('twofaOffStatus');
+  if (!password || !code) { st.textContent = 'Fyll inn passord og kode'; return; }
+  st.style.color = 'var(--muted)'; st.textContent = 'Slår av…';
+  const server = getServerUrl();
+  try {
+    const r = await fetch(server + '/auth/2fa/disable', { method: 'POST', headers: authJsonHdr(), body: JSON.stringify({ password, code }) });
+    const j = await r.json();
+    if (!r.ok || !j.ok) { st.style.color = 'var(--red)'; st.textContent = j.error || 'Feil'; return; }
+    showToast('🛡 Tofaktor slått av');
+    close2faModal();
+    update2faState();
+  } catch(e) { st.style.color = 'var(--red)'; st.textContent = e.message || 'Feil'; }
+}
+function close2faModal() { document.getElementById('twofaModal').classList.remove('open'); }
+async function update2faState() {
+  const el = document.getElementById('up2faState');
+  if (!el || !window._username || window._readOnly) { if (el) el.textContent = ''; return; }
+  try {
+    const r = await fetch(getServerUrl() + '/auth/2fa/status', { headers: authHdr() });
+    const j = await r.json();
+    el.textContent = j.enabled ? '· på' : '· av';
+    el.style.color = j.enabled ? 'var(--green)' : 'var(--muted)';
+  } catch(_) {}
 }
 
 async function doUserRegister() {
