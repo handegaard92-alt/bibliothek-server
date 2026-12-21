@@ -1162,5 +1162,8 @@ app.get('/series-proxy', requireAuth, async (req, res) => {
   } catch(e) { res.json({ ok: false, error: e.message }); }
 });
 
+// OPDS-katalog for KOReader på Kindle (kun lesing) — se opds.js
+require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary });
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Bibliothek server on port ' + PORT));
