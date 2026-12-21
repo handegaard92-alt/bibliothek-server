@@ -8,6 +8,7 @@ const helmet = require('helmet');
 const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const totp = require('./totp');
+const QRCode = require('qrcode');
 
 const app = express();
 app.set('trust proxy', 1); // nødvendig for rate limiting bak Render sin proxy
@@ -533,7 +534,10 @@ app.post('/auth/2fa/setup', requireAuth, authLimiter, async (req, res) => {
     const secret = totp.newSecret();
     user.totpPending = secret;
     await saveUser(user);
-    res.json({ ok: true, secret, otpauth: totp.otpauthUri(secret, user.username, 'minebøker.no') });
+    const otpauth = totp.otpauthUri(secret, user.username, 'minebøker.no');
+    let qr = null;
+    try { qr = await QRCode.toDataURL(otpauth, { margin: 1, width: 220, errorCorrectionLevel: 'M' }); } catch(_) {}
+    res.json({ ok: true, secret, otpauth, qr });
   } catch (e) { res.status(500).json({ ok: false, error: e.message }); }
 });
 

@@ -35245,17 +35245,6 @@ async function updatePasskeyState() {
 }
 
 // ── TOFAKTOR-INNSTILLINGER ──
-let _qrLibLoaded = false;
-async function loadQrLib() {
-  if (_qrLibLoaded || window.QRCode) { _qrLibLoaded = true; return; }
-  await new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js';
-    s.onload = res; s.onerror = () => rej(new Error('qr'));
-    document.head.appendChild(s);
-  });
-  _qrLibLoaded = true;
-}
 function _show2faPane(id) {
   ['twofaSetup','twofaBackup','twofaOn','twofaLoading'].forEach(x => document.getElementById(x).style.display = x === id ? '' : 'none');
 }
@@ -35290,15 +35279,10 @@ async function do2faSetup() {
     document.getElementById('twofaSetupCode').value = '';
     document.getElementById('twofaSetupStatus').textContent = '';
     _show2faPane('twofaSetup');
-    const qr = document.getElementById('twofaQr'); qr.innerHTML = '';
-    try {
-      await loadQrLib();
-      const canvas = document.createElement('canvas');
-      await window.QRCode.toCanvas(canvas, j.otpauth, { width: 180, margin: 1 });
-      qr.appendChild(canvas);
-    } catch(_) {
-      qr.innerHTML = '<div style="font-size:12px;color:var(--muted);text-align:center;">Kunne ikke lage QR-kode — bruk nøkkelen nedenfor manuelt.</div>';
-    }
+    const qr = document.getElementById('twofaQr');
+    qr.innerHTML = j.qr
+      ? '<img src="' + escHtml(j.qr) + '" alt="QR-kode" width="180" height="180" style="border-radius:8px;">'
+      : '<div style="font-size:12px;color:var(--muted);text-align:center;">Bruk nøkkelen nedenfor manuelt i autentiseringsappen.</div>';
     document.getElementById('twofaSetupCode').focus();
   } catch(e) { _show2faPane('twofaLoading'); document.getElementById('twofaLoading').textContent = 'Kunne ikke nå server'; }
 }
