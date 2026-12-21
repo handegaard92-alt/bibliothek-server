@@ -122,12 +122,46 @@ async function getSession(token) {
       deleteSessionR2(token).catch(() => {});
       return null;
     }
+    if (!(await sessionUserValid(mem))) return revoke(token);
     touchSession(token, mem);
     return mem;
   }
   const session = await loadSessionR2(token); // fall back til R2 etter restart
-  if (session) touchSession(token, session);
+  if (!session) return null;
+  if (!(await sessionUserValid(session))) return revoke(token);
+  touchSession(token, session);
   return session;
+}
+
+function revoke(token) {
+  sessionStore.delete(token);
+  deleteSessionR2(token).catch(() => {});
+  return null;
+}
+
+// En økt gjelder bare så lenge brukeren finnes. Uten dette var slettede gjester innlogget i opptil ett år.
+// Resultatet huskes i ett minutt; sletting tømmer det med en gang.
+const userCheckCache = new Map(); // username -> { createdAt (null = slettet), checked }
+const USER_CHECK_MS = 60 * 1000;
+const SESSION_CREATED_SINCE = Date.parse('2026-12-22T00:00:00Z'); // eldre økter mangler createdAt
+async function sessionUserValid(session) {
+  if (!r2 || !session.username) return true;
+  const name = session.username.toLowerCase();
+  let hit = userCheckCache.get(name);
+  if (!hit || Date.now() - hit.checked > USER_CHECK_MS) {
+    try {
+      const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: userKey(name) }));
+      const user = JSON.parse(await data.Body.transformToString());
+      hit = { createdAt: Date.parse(user.createdAt) || 0, checked: Date.now() };
+    } catch (e) {
+      if (e.name !== 'NoSuchKey') return hit ? hit.createdAt !== null : true; // R2-feil skal ikke logge ut alle
+      hit = { createdAt: null, checked: Date.now() };
+    }
+    userCheckCache.set(name, hit);
+  }
+  if (hit.createdAt === null) return false;
+  // Økt fra en slettet bruker skal ikke gjelde for en ny bruker med samme navn
+  return hit.createdAt <= (session.createdAt || SESSION_CREATED_SINCE);
 }
 
 // Glidende utløp: forleng sesjonen ved bruk (maks én R2-skriving per døgn per sesjon)
@@ -268,7 +302,7 @@ app.post('/auth/register', authLimiter, async (req, res) => {
     };
     await saveUser(user);
     const token = makeToken();
-    const sessionData = { username: user.username, libraryKey, expiresAt: Date.now() + SESSION_TTL_MS };
+    const sessionData = { username: user.username, libraryKey, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS };
     sessionStore.set(token, sessionData);
     await persistSession(token, sessionData);
     res.json({ ok: true, token, username: user.username, libraryKey });
@@ -328,7 +362,7 @@ app.post('/auth/login', authLimiter, async (req, res) => {
     const isGuest = !!user.readOnlyForLibraryKey;
     const libraryKey = isGuest ? user.readOnlyForLibraryKey : user.libraryKey;
     const token = makeToken();
-    const sessionData = { username: user.username, libraryKey, readOnly: isGuest, expiresAt: Date.now() + SESSION_TTL_MS };
+    const sessionData = { username: user.username, libraryKey, readOnly: isGuest, createdAt: Date.now(), expiresAt: Date.now() + SESSION_TTL_MS };
     sessionStore.set(token, sessionData);
     await persistSession(token, sessionData);
     res.json({ ok: true, token, username: user.username, libraryKey, readOnly: isGuest });
@@ -408,8 +442,15 @@ app.delete('/auth/guest/:username', requireAuth, authLimiter, async (req, res) =
     }
     // Slett bruker
     if (r2) {
-      try { await r2.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: userKey(guest.username.toLowerCase()) })); } catch(_) {}
+      // Feiler slettingen, skal eieren få vite det (ikke «ok»)
+      await r2.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: userKey(guest.username.toLowerCase()) }));
     }
+    // Kast ut gjesten med en gang: åpne økter og Kindle-katalogen
+    userCheckCache.delete(guest.username.toLowerCase());
+    for (const [t, sess] of sessionStore) {
+      if (sess.username.toLowerCase() === guest.username.toLowerCase()) revoke(t);
+    }
+    opds.forgetLogins();
     // Fjern fra liste
     try {
       const list = await loadGuestList(owner.libraryKey);
@@ -1163,7 +1204,7 @@ app.get('/series-proxy', requireAuth, async (req, res) => {
 });
 
 // OPDS-katalog for KOReader på Kindle (kun lesing) — se opds.js
-require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary });
+const opds = require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Bibliothek server on port ' + PORT));

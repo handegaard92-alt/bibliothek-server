@@ -208,4 +208,6 @@ ${cover}
     if (res.headersSent) return res.destroy();
     res.status(err.status || 500).type('text/plain').send('Katalogen er utilgjengelig akkurat nå');
   });
+
+  return { forgetLogins: () => authCache.clear() };
 };

@@ -34890,7 +34890,7 @@ async function deleteGuestUser(username) {
   const server = getServerUrl();
   try {
     const r = await fetch(server + '/auth/guest/' + encodeURIComponent(username), {
-      method: 'DELETE', headers: {'Content-Type':'application/json'},
+      method: 'DELETE', headers: authJsonHdr(),
       body: JSON.stringify({ ownerUsername: window._username, ownerPassword }),
     });
     const j = await r.json();
