@@ -6,7 +6,7 @@
 //
 // R2:
 //   <gjestens libraryKey>/_kosync.json   — { docs: { <filavtrykk>: { progress, percentage, device, device_id, timestamp } } }
-//   <eierens libraryKey>/_koreader.json  — { digests: { <filavtrykk>: bookId }, sent: [{ id, at }] }
+//   <eierens libraryKey>/_koreader.json  — { digests: { <filavtrykk>: bookId }, sent: [{ id, at }], last: { <gjest>: { at, id, pct } } }
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { GetObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');
@@ -60,25 +60,53 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
   }
   const docsKey = user => `${user.libraryKey}/_kosync.json`;
   const ownerKey = lib => `${lib}/_koreader.json`;
-  const EMPTY_DOCS = { docs: {} }, EMPTY_OWNER = { digests: {}, sent: [] };
+  const EMPTY_DOCS = { docs: {} }, EMPTY_OWNER = { digests: {}, sent: [], last: {} };
 
   // ── Filavtrykk: samme som KOReaders util.partialMD5 (første posisjon er 0) ──
-  async function digestOf(r2Key, size) {
+  async function digestOf(r2Key) {
+    let size = Infinity;
     const h = crypto.createHash('md5');
     for (let i = -1; i <= 10; i++) {
       const at = i < 0 ? 0 : 1024 * 4 ** i;
       if (at >= size) break;
-      const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: r2Key, Range: `bytes=${at}-${Math.min(at + 1024, size) - 1}` }));
+      const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: r2Key, Range: `bytes=${at}-${at + 1023}` }));
+      size = Number(/\/(\d+)$/.exec(data.ContentRange || '')?.[1]) || size;
       for await (const c of data.Body) h.update(c);
     }
     return h.digest('hex');
   }
   // Kalles når en bok lastes ned via OPDS, så senere synk vet hvilken bok det gjelder
-  async function rememberFile(lib, bookId, r2Key, size) {
-    if (!size) return;
-    const digest = await digestOf(r2Key, size);
+  async function rememberFile(lib, bookId, r2Key) {
+    const digest = await digestOf(r2Key);
     if ((await readJson(ownerKey(lib), EMPTY_OWNER)).digests[digest] === bookId) return;
     await update(ownerKey(lib), EMPTY_OWNER, s => { s.digests[digest] = bookId; });
+  }
+
+  // Ukjent fil (lagt inn med kabel, eller lastet ned før koblingen fantes): mål alle bøkene én gang
+  const indexed = new Map(); // lib -> tidspunkt
+  async function indexLibrary(lib) {
+    if (Date.now() - (indexed.get(lib) || 0) < 10 * 60 * 1000) return;
+    indexed.set(lib, Date.now());
+    const known = new Set(Object.values((await readJson(ownerKey(lib), EMPTY_OWNER)).digests));
+    const todo = ((await getLibrary(lib))?.books || []).filter(b => b?.r2Key && !known.has(b.id));
+    const found = {};
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      for (let b; (b = todo.pop());) {
+        try { found[await digestOf(b.r2Key)] = b.id; } catch (e) { console.warn('kosync måling:', e.message); }
+      }
+    }));
+    await update(ownerKey(lib), EMPTY_OWNER, s => { s.digests = { ...found, ...s.digests }; });
+  }
+
+  // Kjøres etter at Kindlen har fått svar; KOReader gir opp etter et par sekunder
+  async function passToOwner(user, document, pct) {
+    const lib = user.readOnlyForLibraryKey;
+    const lookup = async () => { const { digests } = await readJson(ownerKey(lib), EMPTY_OWNER); return Object.hasOwn(digests, document) ? digests[document] : null; };
+    let id = await lookup();
+    if (id === null) { await indexLibrary(lib); id = await lookup(); }
+    if (id !== null) await applyProgress(lib, id, pct);
+    await update(ownerKey(lib), EMPTY_OWNER, s => { s.last[user.username] = { at: Date.now(), id, pct: Math.round(pct * 100) }; });
+    console.log(`kosync: ${Math.round(pct * 100)} % mottatt, ${id === null ? 'ukjent fil' : 'bok funnet'}`);
   }
 
   // ── Fremdrift inn i eierens bibliotek ──
@@ -151,20 +179,20 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
     if (!isDoc(document) || progress == null || !(pct >= 0 && pct <= 1)) return res.status(400).json({ message: 'Ugyldig fremdrift' });
     const timestamp = Math.floor(Date.now() / 1000);
     const cut = (v, n) => String(v ?? '').slice(0, n);
-    await update(docsKey(req.koUser), EMPTY_DOCS, s => {
+    const saved = update(docsKey(req.koUser), EMPTY_DOCS, s => {
       s.docs[document] = { progress: cut(progress, 2000), percentage: pct, device: cut(device, 100), device_id: cut(device_id, 100), timestamp };
       const all = Object.entries(s.docs);
       if (all.length > MAX_DOCS) s.docs = Object.fromEntries(all.sort((a, b) => b[1].timestamp - a[1].timestamp).slice(0, MAX_DOCS));
     });
-    if (req.koUser.syncToOwner) {
-      const lib = req.koUser.readOnlyForLibraryKey;
-      const { digests } = await readJson(ownerKey(lib), EMPTY_OWNER);
-      if (Object.hasOwn(digests, document)) await applyProgress(lib, digests[document], pct);
-    }
+    saved.catch(e => console.warn('kosync lagring:', e.message));
+    await Promise.race([saved, new Promise(r => setTimeout(r, 800))]); // svar innen KOReaders tidsfrist
     res.json({ document, timestamp });
+    if (req.koUser.syncToOwner) passToOwner(req.koUser, document, pct).catch(e => console.warn('kosync til eier:', e.message));
+    else console.log('kosync: mottatt fra gjest som ikke er koblet til eier');
   }));
 
   app.get('/kosync/syncs/progress/:document', auth, wrap(async (req, res) => {
+    await queue.get(docsKey(req.koUser))?.catch(() => {});
     const { docs } = await readJson(docsKey(req.koUser), EMPTY_DOCS);
     const d = req.params.document;
     res.json(isDoc(d) && Object.hasOwn(docs, d) ? { document: d, ...docs[d] } : {});
@@ -214,6 +242,7 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
   return {
     syncHashFor, rememberSyncKey, rememberFile, mergeProgress, forget,
     onForget: f => forgetters.push(f),
+    lastSync: async lib => (await readJson(ownerKey(lib), EMPTY_OWNER)).last,
     sentBooks: async lib => (await readJson(ownerKey(lib), EMPTY_OWNER)).sent,
   };
 };

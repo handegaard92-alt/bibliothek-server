@@ -204,7 +204,7 @@ ${cover}
     const name = [text(b.author), text(b.title)].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\x00-\x1f]/g, '').slice(0, 120) || 'bok';
     const ascii = name.replace(/æ/g, 'ae').replace(/Æ/g, 'Ae').replace(/ø/g, 'o').replace(/Ø/g, 'O')
       .normalize('NFD').replace(/[^\x20-\x7e]/g, '');
-    res.on('finish', () => koreader.rememberFile(req.libraryKey, b.id, b.r2Key, Number(res.get('Content-Length')))
+    res.on('finish', () => koreader.rememberFile(req.libraryKey, b.id, b.r2Key)
       .catch(e => console.warn('OPDS filavtrykk:', e.message)));
     await streamKey(res, b.r2Key, { 'Content-Type': MIME[ext], 'Content-Disposition': `attachment; filename="${ascii}.${ext}"` });
   }));

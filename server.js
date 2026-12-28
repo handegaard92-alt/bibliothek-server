@@ -462,7 +462,8 @@ app.get('/auth/guests/:ownerUsername', requireAuth, async (req, res) => {
     if (!owner) return res.status(404).json({ ok: false, error: 'Eier ikke funnet' });
     const list = await loadGuestList(owner.libraryKey);
     // Filtrer ut PIN-baserte og behold bare bruker-baserte
-    const guestUsers = list.filter(g => g.guestUsername).map(g => ({ username: g.guestUsername, label: g.label, created: g.created, syncToOwner: !!g.syncToOwner }));
+    const last = await koreader.lastSync(owner.libraryKey).catch(() => ({}));
+    const guestUsers = list.filter(g => g.guestUsername).map(g => ({ username: g.guestUsername, label: g.label, created: g.created, syncToOwner: !!g.syncToOwner, lastSync: last[g.guestUsername] || null }));
     res.json({ ok: true, guests: guestUsers });
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
