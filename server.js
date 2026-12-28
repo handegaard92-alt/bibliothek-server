@@ -1364,4 +1364,5 @@ const koreader = require('./koreader')(app, { r2, BUCKET, loadUser, saveUser, ha
 require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary, koreader });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log('Bibliothek server on port ' + PORT));
+// HOST=127.0.0.1 på hjemmeserveren: bare Cloudflare Tunnel på samme maskin slipper inn
+app.listen(PORT, process.env.HOST || undefined, () => console.log('Bibliothek server on port ' + PORT));
