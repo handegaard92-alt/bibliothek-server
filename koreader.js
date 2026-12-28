@@ -6,10 +6,12 @@
 //
 // R2:
 //   <gjestens libraryKey>/_kosync.json   — { docs: { <filavtrykk>: { progress, percentage, device, device_id, timestamp } } }
-//   <eierens libraryKey>/_koreader.json  — { digests: { <filavtrykk>: bookId }, sent: [{ id, at }], last: { <gjest>: { at, id, pct } } }
+//   <eierens libraryKey>/_koreader.json  — { digests: { <filavtrykk>: bookId }, sent: [{ id, at }], last: { <gjest>: { at, id, pct } },
+//                                            app: { <bookId>: { pct, at, progress } } }  — prosent satt i appen
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { GetObjectCommand, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { readEpub, xpointerAt } = require('./epub-position');
 
 const MAX_DOCS = 1000, MAX_SENT = 40;
 const md5 = s => crypto.createHash('md5').update(s).digest('hex');
@@ -60,7 +62,7 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
   }
   const docsKey = user => `${user.libraryKey}/_kosync.json`;
   const ownerKey = lib => `${lib}/_koreader.json`;
-  const EMPTY_DOCS = { docs: {} }, EMPTY_OWNER = { digests: {}, sent: [], last: {} };
+  const EMPTY_DOCS = { docs: {} }, EMPTY_OWNER = { digests: {}, sent: [], last: {}, app: {} };
 
   // ── Filavtrykk: samme som KOReaders util.partialMD5 (første posisjon er 0) ──
   async function digestOf(r2Key) {
@@ -109,6 +111,44 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
     console.log(`kosync: ${Math.round(pct * 100)} % mottatt, ${id === null ? 'ukjent fil' : 'bok funnet'}`);
   }
 
+  // ── Fra appen til Kindlen ──
+  // KOReader trenger et sted i teksten, ikke prosent. Stedet regnes ut når prosenten endres,
+  // så svaret er klart når Kindlen spør.
+  const outlines = new Map(); // r2Key -> Promise (de siste bøkene, så blading i appen ikke henter filen på nytt)
+  function outlineOf(r2Key) {
+    if (!outlines.has(r2Key)) {
+      const p = (async () => {
+        const data = await r2.send(new GetObjectCommand({ Bucket: BUCKET, Key: r2Key }));
+        if (data.ContentLength > 80e6) throw new Error('for stor fil');
+        const chunks = [];
+        for await (const c of data.Body) chunks.push(c);
+        return readEpub(Buffer.concat(chunks));
+      })();
+      p.catch(() => outlines.delete(r2Key));
+      if (outlines.size >= 3) outlines.delete(outlines.keys().next().value);
+      outlines.set(r2Key, p);
+    }
+    return outlines.get(r2Key);
+  }
+  async function appProgress(lib, before, after) {
+    const old = new Map((before || []).map(b => [b.id, b]));
+    const changed = after.filter(b => {
+      const o = old.get(b?.id);
+      return o && b.progress !== o.progress && b.progress > 0 && b.progress < 100 && b.status !== 'done' && /\.epub$/i.test(b.r2Key || '');
+    });
+    if (!changed.length || changed.length > 5) return; // mange på én gang er import eller gjenoppretting
+    const at = Date.now();
+    const known = new Set(Object.values((await readJson(ownerKey(lib), EMPTY_OWNER)).digests));
+    for (const b of changed) {
+      if (!known.has(b.id)) continue; // boken har aldri vært på Kindlen
+      const progress = xpointerAt(await outlineOf(b.r2Key), b.progress);
+      if (progress) await update(ownerKey(lib), EMPTY_OWNER, s => {
+        if ((s.app[b.id]?.at || 0) > at) return false;
+        s.app[b.id] = { pct: b.progress, at, progress };
+      });
+    }
+  }
+
   // ── Fremdrift inn i eierens bibliotek ──
   async function applyProgress(lib, bookId, percentage) {
     const data = await getLibrary(lib);
@@ -116,6 +156,9 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
     if (!old || old.status === 'wishlist' || old.status === 'done') return; // ferdig lest forblir ferdig
     const pct = Math.max(0, Math.min(100, Math.round(percentage * 100)));
     if (pct === (old.progress || 0) || (pct === 0 && !old.koAt)) return;
+    // Kindlen har nettopp hoppet til appens prosent: sideinndelingen kan gi ett poeng forskjell
+    const app = (await readJson(ownerKey(lib), EMPTY_OWNER)).app[bookId];
+    if (app && app.pct === old.progress && Math.abs(pct - app.pct) <= 1) return;
     const b = { ...old, progress: pct, koAt: Date.now() };
     if (pct >= 99) { b.status = 'done'; b.finishedDate = b.finishedDate || today(); }
     else if (pct > 0) b.status = 'reading';
@@ -195,7 +238,15 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
     await queue.get(docsKey(req.koUser))?.catch(() => {});
     const { docs } = await readJson(docsKey(req.koUser), EMPTY_DOCS);
     const d = req.params.document;
-    res.json(isDoc(d) && Object.hasOwn(docs, d) ? { document: d, ...docs[d] } : {});
+    const mine = isDoc(d) && Object.hasOwn(docs, d) ? docs[d] : null;
+    if (isDoc(d) && req.koUser.syncToOwner) {
+      const s = await readJson(ownerKey(req.koUser.readOnlyForLibraryKey), EMPTY_OWNER);
+      const app = Object.hasOwn(s.digests, d) ? s.app[s.digests[d]] : null;
+      if (app && app.at / 1000 > (mine?.timestamp || 0)) {
+        return res.json({ document: d, progress: app.progress, percentage: app.pct / 100, device: 'minebøker.no', device_id: 'mineboker', timestamp: Math.floor(app.at / 1000) });
+      }
+    }
+    res.json(mine ? { document: d, ...mine } : {});
   }));
 
   app.use('/kosync', (err, req, res, next) => {
@@ -240,7 +291,7 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
   const forgetters = [() => logins.clear()];
   const forget = () => forgetters.forEach(f => f());
   return {
-    syncHashFor, rememberSyncKey, rememberFile, mergeProgress, forget,
+    syncHashFor, rememberSyncKey, rememberFile, mergeProgress, appProgress, forget,
     onForget: f => forgetters.push(f),
     lastSync: async lib => (await readJson(ownerKey(lib), EMPTY_OWNER)).last,
     sentBooks: async lib => (await readJson(ownerKey(lib), EMPTY_OWNER)).sent,

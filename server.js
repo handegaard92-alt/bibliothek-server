@@ -781,6 +781,7 @@ app.put('/library/:pin', requireLibraryAccess, async (req, res) => {
   ({ books, merged } = koreader.mergeProgress(books, stored?.books));
   const updatedAt = await putLibrary(key, books);
   res.json({ ok: true, updatedAt, merged });
+  koreader.appProgress(key, stored?.books, books).catch(e => console.warn('fremdrift til Kindle:', e.message));
 });
 
 // List backups for a PIN

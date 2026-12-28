@@ -165,6 +165,7 @@ KOREADER (koreader.js — fremdrift og sending)
   PUT    /koreader/guest/:username (requireAuth, eier) — {enabled}: gjestens fremdrift lagres på eieren
   POST   /koreader/send            (requireAuth, eier) — {bookId}, vises i /opds/sendt
          — bok.koAt settes av serveren ved Kindle-synk; PUT /library fletter og svarer med merged[]
+         — endret prosent i appen gjøres om til et sted i boken (epub-position.js) som KOReader henter
 
 AI
   POST   /ai-chat            (requireAuth) — non-streaming fallback
