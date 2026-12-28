@@ -1,6 +1,6 @@
 // OPDS 1.2-katalog for KOReader (jailbreaket Kindle) og andre leseapper.
 // Adresse: https://<domene>/opds — HTTP Basic med vanlig konto eller gjestekonto.
-// Kun lesing: ingenting her skriver til biblioteket.
+// Kun lesing: ingenting her skriver til biblioteket. Fremdrift og sending: se koreader.js.
 const crypto = require('crypto');
 const rateLimit = require('express-rate-limit');
 const { GetObjectCommand } = require('@aws-sdk/client-s3');
@@ -30,7 +30,7 @@ const VIEWS = {
   all:     { title: 'Alle bøker A–Å', filter: () => true },
 };
 
-module.exports = function mountOpds(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary }) {
+module.exports = function mountOpds(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary, koreader }) {
   const authCache = new Map(); // sha256(bruker:passord) -> { libraryKey, expires }
 
   // Teller bare mislykkede innlogginger, så blading aldri blir stoppet
@@ -54,14 +54,17 @@ module.exports = function mountOpds(app, { r2, BUCKET, hashPin, loadUser, verify
       if (colon < 1) return deny();
       const id = crypto.createHash('sha256').update(raw).digest('hex');
       const hit = authCache.get(id);
-      if (hit && hit.expires > Date.now()) { req.libraryKey = hit.libraryKey; return next(); }
+      if (hit && hit.expires > Date.now()) { req.libraryKey = hit.libraryKey; req.linked = hit.linked; return next(); }
       authCache.delete(id);
       const user = await loadUser(raw.slice(0, colon));
       if (!user || !verifyPassword(raw.slice(colon + 1), user.salt, user.passwordHash)) return deny();
+      await koreader.rememberSyncKey(user, raw.slice(colon + 1)).catch(e => console.warn('OPDS synk-nøkkel:', e.message));
       const libraryKey = user.readOnlyForLibraryKey || user.libraryKey;
+      const linked = !user.readOnlyForLibraryKey || !!user.syncToOwner; // ser «Sendt til KOReader»
       if (authCache.size > 200) authCache.clear();
-      authCache.set(id, { libraryKey, expires: Date.now() + AUTH_CACHE_MS });
+      authCache.set(id, { libraryKey, linked, expires: Date.now() + AUTH_CACHE_MS });
       req.libraryKey = libraryKey;
+      req.linked = linked;
       next();
     } catch (e) { next(e); }
   }
@@ -97,7 +100,7 @@ ${entries.join('\n')}
 <link rel="subsection" href="${esc(href)}" type="${kind}"/>
 </entry>`;
 
-  function bookEntry(b) {
+  function bookEntry(b, sentAt) {
     const id = encodeURIComponent(String(b.id)), ext = extOf(b);
     const num = b.seriesNum ? ` #${b.seriesNum}` : '';
     const summary = [b.series ? `${b.series}${num}` : '', text(b.description || b.desc)].filter(Boolean).join(' — ').slice(0, 1500);
@@ -111,7 +114,7 @@ ${entries.join('\n')}
 ${b.year ? `<dc:issued>${esc(b.year)}</dc:issued>` : ''}${b.genre ? `<category term="${esc(b.genre)}" label="${esc(b.genre)}"/>` : ''}
 <summary type="text">${esc(summary)}</summary>
 ${cover}
-<link rel="http://opds-spec.org/acquisition" href="/opds/file/${id}/bok.${ext}" type="${MIME[ext]}"/>
+<link rel="http://opds-spec.org/acquisition" href="/opds/file/${id}/bok.${ext}${sentAt ? `?s=${sentAt}` : ''}" type="${MIME[ext]}"/>
 </entry>`;
   }
 
@@ -143,6 +146,7 @@ ${cover}
     const all = await books(req);
     const count = v => `${all.filter(VIEWS[v].filter).length} bøker`;
     sendFeed(res, NAV, { id: 'rot', title: 'Mine bøker', self: '/opds', entries: [
+      ...(req.linked ? [navEntry('sendt', 'Sendt til KOReader', '/opds/sendt', 'Nyeste først')] : []),
       ...Object.keys(VIEWS).map(v => navEntry(v, VIEWS[v].title, `/opds/books?view=${v}`, count(v))),
       navEntry('authors', 'Forfattere', '/opds/groups/author', 'Bla etter forfatter', NAV),
       navEntry('series', 'Serier', '/opds/groups/series', 'Bla etter serie', NAV),
@@ -181,7 +185,14 @@ ${cover}
     if (page > 1) links.push(`<link rel="previous" href="${esc(href(page - 1))}" type="${ACQ}"/>`);
     if (page < pages) links.push(`<link rel="next" href="${esc(href(page + 1))}" type="${ACQ}"/>`);
     sendFeed(res, ACQ, { id: 'liste', title: q.q ? `Søk: ${q.q}` : q.author || q.series || view.title, self: href(page), links,
-      entries: list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(bookEntry) });
+      entries: list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map(b => bookEntry(b)) });
+  }));
+
+  // Bøker sendt fra appen, nyeste først. ?s= gjør at en bok som sendes på nytt regnes som ny av KOReaders synk
+  app.get('/opds/sendt', wrap(async (req, res) => {
+    const byId = new Map((await books(req)).map(b => [b.id, b]));
+    const sent = req.linked ? (await koreader.sentBooks(req.libraryKey)).filter(x => byId.has(x.id)) : [];
+    sendFeed(res, ACQ, { id: 'sendt', title: 'Sendt til KOReader', self: '/opds/sendt', entries: sent.map(x => bookEntry(byId.get(x.id), x.at)) });
   }));
 
   const findBook = async req => (await books(req)).find(b => String(b.id) === req.params.id);
@@ -193,6 +204,8 @@ ${cover}
     const name = [text(b.author), text(b.title)].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\x00-\x1f]/g, '').slice(0, 120) || 'bok';
     const ascii = name.replace(/æ/g, 'ae').replace(/Æ/g, 'Ae').replace(/ø/g, 'o').replace(/Ø/g, 'O')
       .normalize('NFD').replace(/[^\x20-\x7e]/g, '');
+    res.on('finish', () => koreader.rememberFile(req.libraryKey, b.id, b.r2Key, Number(res.get('Content-Length')))
+      .catch(e => console.warn('OPDS filavtrykk:', e.message)));
     await streamKey(res, b.r2Key, { 'Content-Type': MIME[ext], 'Content-Disposition': `attachment; filename="${ascii}.${ext}"` });
   }));
 
@@ -209,5 +222,5 @@ ${cover}
     res.status(err.status || 500).type('text/plain').send('Katalogen er utilgjengelig akkurat nå');
   });
 
-  return { forgetLogins: () => authCache.clear() };
+  koreader.onForget(() => authCache.clear());
 };

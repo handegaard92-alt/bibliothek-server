@@ -159,6 +159,13 @@ OPDS (opds.js, kun lesing — KOReader på Kindle)
   GET    /opds/file/:id/:name, /opds/cover/:id
          — KOReader trenger punycode-adressen: https://xn--minebker-94a.no/opds
 
+KOREADER (koreader.js — fremdrift og sending)
+  GET    /kosync/users/auth, PUT /kosync/syncs/progress, GET /kosync/syncs/progress/:document
+         — kosync-protokollen, kun gjester. Adresse i KOReader: https://xn--minebker-94a.no/kosync
+  PUT    /koreader/guest/:username (requireAuth, eier) — {enabled}: gjestens fremdrift lagres på eieren
+  POST   /koreader/send            (requireAuth, eier) — {bookId}, vises i /opds/sendt
+         — bok.koAt settes av serveren ved Kindle-synk; PUT /library fletter og svarer med merged[]
+
 AI
   POST   /ai-chat            (requireAuth) — non-streaming fallback
   POST   /ai-chat-stream     (requireAuth) — SSE streaming (getReader-loop, ikke .on('data'))

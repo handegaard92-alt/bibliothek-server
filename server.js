@@ -435,6 +435,7 @@ app.post('/auth/create-guest', authLimiter, async (req, res) => {
       readOnlyForLibraryKey: owner.libraryKey,
       ownerUsername: owner.username,
       label: label || guestUsername.trim(),
+      syncHash: koreader.syncHashFor(guestPassword, salt),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -461,7 +462,7 @@ app.get('/auth/guests/:ownerUsername', requireAuth, async (req, res) => {
     if (!owner) return res.status(404).json({ ok: false, error: 'Eier ikke funnet' });
     const list = await loadGuestList(owner.libraryKey);
     // Filtrer ut PIN-baserte og behold bare bruker-baserte
-    const guestUsers = list.filter(g => g.guestUsername).map(g => ({ username: g.guestUsername, label: g.label, created: g.created }));
+    const guestUsers = list.filter(g => g.guestUsername).map(g => ({ username: g.guestUsername, label: g.label, created: g.created, syncToOwner: !!g.syncToOwner }));
     res.json({ ok: true, guests: guestUsers });
   } catch(e) {
     res.status(500).json({ ok: false, error: e.message });
@@ -490,7 +491,7 @@ app.delete('/auth/guest/:username', requireAuth, authLimiter, async (req, res) =
     for (const [t, sess] of sessionStore) {
       if (sess.username.toLowerCase() === guest.username.toLowerCase()) revoke(t);
     }
-    opds.forgetLogins();
+    koreader.forget();
     // Fjern fra liste
     try {
       const list = await loadGuestList(owner.libraryKey);
@@ -595,10 +596,11 @@ app.post('/auth/change-password', authLimiter, async (req, res) => {
     }
     const { salt, hash } = hashPassword(newPassword);
     user.passwordHash = hash; user.salt = salt;
+    if (user.readOnlyForLibraryKey) user.syncHash = koreader.syncHashFor(newPassword, salt);
     user.sessionsValidFrom = Date.now(); // logger ut alle andre enheter
     await saveUser(user);
     userCheckCache.delete(user.username.toLowerCase());
-    opds.forgetLogins();
+    koreader.forget();
     // Ny økt til enheten som byttet passord
     const isGuest = !!user.readOnlyForLibraryKey;
     const token = makeToken();
@@ -718,6 +720,20 @@ async function saveLibrary(key, books, updatedAt) {
   } catch(e) { console.warn('snapshot failed:', e.message); }
 }
 
+// Biblioteket i minnet er fasit mens serveren kjører
+async function getLibrary(key) {
+  if (pinStore.has(key)) return pinStore.get(key);
+  const data = await loadLibrary(key);
+  if (data && !pinStore.has(key)) pinStore.set(key, data);
+  return pinStore.get(key) || null;
+}
+async function putLibrary(key, books) {
+  const updatedAt = new Date().toISOString();
+  pinStore.set(key, { books, updatedAt });
+  await saveLibrary(key, books, updatedAt);
+  return updatedAt;
+}
+
 app.get('/library/:pin', requireLibraryAccess, async (req, res) => {
   const key = req.params.pin;
   let data = pinStore.get(key);
@@ -730,7 +746,8 @@ app.get('/library/:pin', requireLibraryAccess, async (req, res) => {
 app.put('/library/:pin', requireLibraryAccess, async (req, res) => {
   const key = req.params.pin;
   if (req.session.readOnly) return res.status(403).json({ ok: false, error: 'Gjestebrukere kan ikke endre biblioteket' });
-  const { books, force } = req.body;
+  const { force } = req.body;
+  let { books } = req.body;
   if (!Array.isArray(books)) return res.status(400).json({ ok: false, error: 'books must be array' });
   // Beskyttelse: avvis tom oppdatering hvis det allerede ligger bøker lagret
   if (books.length === 0 && !force) {
@@ -758,10 +775,11 @@ app.put('/library/:pin', requireLibraryAccess, async (req, res) => {
       });
     }
   }
-  const updatedAt = new Date().toISOString();
-  pinStore.set(key, { books, updatedAt });
-  await saveLibrary(key, books, updatedAt);
-  res.json({ ok: true, updatedAt });
+  const stored = await getLibrary(key);
+  let merged;
+  ({ books, merged } = koreader.mergeProgress(books, stored?.books));
+  const updatedAt = await putLibrary(key, books);
+  res.json({ ok: true, updatedAt, merged });
 });
 
 // List backups for a PIN
@@ -1332,8 +1350,11 @@ app.get('/series-proxy', requireAuth, async (req, res) => {
 // Passkeys (WebAuthn) — rask innlogging ved siden av passord+2FA
 require('./passkeys')(app, { requireAuth, authLimiter, loadUser, saveUser, issueSession, primaryHost: PRIMARY_HOST });
 
+// KOReader på Kindle: lesefremdrift og «Send til KOReader» — se koreader.js
+const koreader = require('./koreader')(app, { r2, BUCKET, loadUser, saveUser, hashPassword, verifyPassword, getLibrary, putLibrary, requireAuth, loadGuestList, saveGuestList });
+
 // OPDS-katalog for KOReader på Kindle (kun lesing) — se opds.js
-const opds = require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary });
+require('./opds')(app, { r2, BUCKET, hashPin, loadUser, verifyPassword, loadLibrary, koreader });
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Bibliothek server on port ' + PORT));

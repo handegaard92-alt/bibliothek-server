@@ -4259,6 +4259,10 @@ button:active, .vtab:active { opacity:.75; }
       <span class="as-ico">📤</span>
       <span class="as-lbl">Send til Kindle<span class="as-hint" id="asKindleHint">Send filen til en av dine Kindle-enheter</span></span>
     </button>
+    <button class="as-btn" id="asKoreaderBtn" onclick="pickAction('koreader')" style="display:none;">
+      <span class="as-ico">📚</span>
+      <span class="as-lbl">Send til KOReader<span class="as-hint">Hentes neste gang Kindlen synkroniserer</span></span>
+    </button>
     <button class="as-cancel" onclick="closeBookActions()">Avbryt</button>
   </div>
 </div>
@@ -5784,6 +5788,8 @@ function openBookActions(id) {
     ? 'Send filen til en av dine Kindle-enheter'
     : '';
 
+  document.getElementById('asKoreaderBtn').style.display = b.r2Key && !window._readOnly ? '' : 'none';
+
   const editBtn = document.getElementById('asEditBtn');
   const pBtn = document.getElementById('asProgressBtn');
   const gDone = document.getElementById('asGuestDoneBtn');
@@ -5835,6 +5841,7 @@ function pickAction(action) {
   if (id == null) return;
   if (action === 'edit') openEditModal(id);
   else if (action === 'kindle') openKindleModal(id);
+  else if (action === 'koreader') sendToKoreader(id);
   else if (action === 'progress') openQuickProgress(id);
   else if (action === 'read') openReader(id);
   else if (action === 'similar') askAIAboutBook(id, 'similar');
@@ -5850,6 +5857,52 @@ function pickAction(action) {
     setGuestRead(id, { status: 'unread', progress: 0, finishedDate: null });
     render(); showToast('✓ Markering fjernet');
   }
+}
+
+// ── KOREADER ──
+async function sendToKoreader(id) {
+  showToast('Sender til KOReader …');
+  try {
+    const r = await fetch(getServerUrl() + '/koreader/send', { method: 'POST', headers: authJsonHdr(), body: JSON.stringify({ bookId: id }) });
+    const j = await r.json();
+    showToast(j.ok ? '✓ Klar for henting i KOReader' : '⚠️ ' + (j.error || 'Boken ble ikke sendt. Prøv igjen.'));
+  } catch(_) { showToast('⚠️ Ingen kontakt med serveren. Prøv igjen.'); }
+}
+async function setGuestKoreader(username, input) {
+  input.disabled = true;
+  try {
+    const r = await fetch(getServerUrl() + '/koreader/guest/' + encodeURIComponent(username), { method: 'PUT', headers: authJsonHdr(), body: JSON.stringify({ enabled: input.checked }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error);
+    showToast(j.enabled ? '✓ Lesefremdriften følger deg' : '✓ Gjesten er koblet fra');
+  } catch(e) { input.checked = !input.checked; showToast('⚠️ ' + (e.message || 'Endringen ble ikke lagret')); }
+  input.disabled = false;
+}
+// Hent ny fremdrift fra Kindlen når appen åpnes igjen
+let _lastServerCheck = Date.now();
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !window._authToken || window._readOnly || !window._pinKey || Date.now() - _lastServerCheck < 30000) return;
+  if (document.querySelector('.backdrop.open') || document.getElementById('readerOverlay').style.display !== 'none') return;
+  _lastServerCheck = Date.now();
+  try {
+    const r = await fetch(getServerUrl() + '/library/' + encodeURIComponent(window._pinKey), { headers: authHdr() });
+    if (!r.ok) return;
+    const j = await r.json();
+    applyKoProgress((j.books || []).filter(b => b.koAt));
+  } catch(_) {}
+});
+function applyKoProgress(list) {
+  let changed = false;
+  for (const s of list || []) {
+    const b = books.find(x => x.id === s.id);
+    if (!b || (b.koAt || 0) >= s.koAt) continue;
+    b.koAt = s.koAt;
+    if ('progress' in s) { b.progress = s.progress; b.status = s.status; b.finishedDate = s.finishedDate || null; }
+    changed = true;
+  }
+  if (!changed) return;
+  storageSet(STORAGE_KEY, JSON.stringify(books.map(b => { const o = { ...b }; delete o.fileData; if (o.coverUrl?.startsWith('data:')) o.coverUrl = null; delete o._remoteCoverUrl; return o; })));
+  render();
 }
 
 // ── COVER ZOOM ──
@@ -9084,6 +9137,7 @@ async function pushToPin() {
         } catch(_) {}
       }
     }
+    if (r.ok) applyKoProgress((await r.json().catch(() => ({}))).merged);
     localStorage.setItem('bibliothek_ts', String(Date.now()));
   } catch(e) { console.warn('pushToPin failed:', e); }
 }
@@ -9107,7 +9161,10 @@ async function loadGuestLinks() {
         '<span style="flex:1;font-size:11px;color:var(--text);">' + escHtml(g.label || g.username) + ' <span style="color:var(--muted);">(' + escHtml(g.username) + ')</span></span>' +
         '<span style="font-size:10px;color:var(--muted);">' + date + '</span>' +
         '<button onclick="deleteGuestUser(\'' + g.username.replace(/'/g, "\\'") + '\')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:13px;padding:0 2px;" title="Fjern gjest">✕</button>' +
-        '</div>';
+        '</div>' +
+        '<label style="display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px;color:var(--text);cursor:pointer;">' +
+        '<input type="checkbox" style="width:20px;height:20px;flex-shrink:0;accent-color:var(--brand);" ' + (g.syncToOwner ? 'checked ' : '') + 'onchange="setGuestKoreader(\'' + g.username.replace(/'/g, "\\'") + '\', this)">' +
+        '<span>Egen KOReader<span style="display:block;font-size:12px;color:var(--muted);">Fremdrift lagres på deg, og sendte bøker vises der</span></span></label>';
     }).join('');
   } catch(e) {}
 }
