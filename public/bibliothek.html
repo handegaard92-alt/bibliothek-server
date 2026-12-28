@@ -7774,6 +7774,32 @@ async function fetchEpubBlob(book) {
   throw new Error('Ingen fil tilgjengelig');
 }
 
+// Leseposisjon: eier lagrer på boken, gjest i sitt eget lokale overlegg
+function readerPosition(b) {
+  const live = books.find(x => x.id === b.id) || b;
+  const src = window._readOnly ? (_guestReads[b.id] || {}) : live;
+  return { readerLocation: src.readerLocation, readerPct: src.readerPct, progress: effectiveProgress(live), status: effectiveStatus(live), finishedDate: effectiveFinishedDate(live) };
+}
+function saveReaderPosition(id, next) {
+  if (window._readOnly) { setGuestRead(id, next); return; }
+  const b = books.find(x => x.id === id);
+  if (b) Object.assign(b, next);
+}
+// Måler boken så prosent kan gjøres om til sted. Resultatet huskes på enheten.
+async function loadReaderLocations(epubBook, b, size) {
+  if (epubBook.locations.length()) return;
+  if (epubBook._measuring) return epubBook._measuring;
+  return epubBook._measuring = (async () => {
+    await epubBook.ready;
+    const key = '/reader-locations/' + encodeURIComponent(b.id) + '-' + size;
+    let cache = null;
+    try { cache = await caches.open('bibliothek-reader'); const hit = await cache.match(key); if (hit) { epubBook.locations.load(await hit.text()); if (epubBook.locations.length()) return; } } catch(_) {}
+    epubBook.locations.pause = 1;
+    await epubBook.locations.generate(1600);
+    try { await cache?.put(key, new Response(epubBook.locations.save())); } catch(_) {}
+  })();
+}
+
 async function openReader(bookId) {
   const b = books.find(x => x.id === bookId);
   if (!b) return;
@@ -7809,34 +7835,55 @@ async function openReader(bookId) {
     _reader.rendition = rendition;
     applyReaderTheme();
 
-    // Restore lagret posisjon
-    const cfi = b.readerLocation || (b.progress ? null : null);
-    await rendition.display(cfi || undefined);
-
-    // Oppdater fremgang ved hver lokasjon
-    rendition.on('relocated', (location) => {
-      const idx = location?.start?.percentage;
-      if (typeof idx === 'number') {
-        const pct = Math.max(0, Math.min(100, Math.round(idx * 100)));
-        document.getElementById('readerProgress').textContent = pct + '%';
-        const bIdx = books.findIndex(x => x.id === _reader.bookId);
-        if (bIdx !== -1) {
-          books[bIdx].progress = pct;
-          books[bIdx].readerLocation = location.start.cfi;
-          if (books[bIdx].status === 'unread' && pct > 0) books[bIdx].status = 'reading';
-          if (pct >= 99 && books[bIdx].status !== 'done') {
-            books[bIdx].status = 'done';
-            if (!books[bIdx].finishedDate) books[bIdx].finishedDate = new Date().toISOString().slice(0,10);
-          }
-          // Lagre med litt debounce — ikke ved hver page-flip
-          clearTimeout(window._readerSaveTimer);
-          window._readerSaveTimer = setTimeout(() => {
-            saveBooks().catch(() => {});
-            logReadingActivity();
-          }, 1500);
-        }
+    // Posisjon: vanligvis der leseren stoppet sist. Er prosenten endret etterpå
+    // (for hånd eller fra Kindle), flyttes boken til den prosenten i stedet.
+    const pos = readerPosition(b);
+    const jump = pos.status !== 'done' && pos.progress < 100 &&
+      (pos.readerPct === undefined ? pos.progress > 0 : pos.progress !== pos.readerPct);
+    const active = () => _reader.book === epubBook;
+    let start = pos.readerLocation;
+    if (jump) {
+      start = undefined;
+      if (pos.progress > 0) {
+        document.getElementById('readerProgress').textContent = 'Finner ' + pos.progress + ' % …';
+        await loadReaderLocations(epubBook, b, blob.size);
+        if (!active()) return;
+        start = epubBook.locations.cfiFromPercentage(pos.progress / 100);
       }
-    });
+    }
+    await rendition.display(start || undefined);
+    if (!active()) return;
+
+    let keepPct = jump, jumpCfi = null; // første visning etter et hopp skal ikke justere prosenten du satte
+    const onRelocated = (location) => {
+      if (!active() || !location?.start?.cfi || location.start.cfi === jumpCfi) return;
+      const now = readerPosition(b);
+      const next = { readerLocation: location.start.cfi };
+      if (keepPct) {
+        keepPct = false;
+        jumpCfi = location.start.cfi;
+        next.readerPct = now.progress;
+      } else if (epubBook.locations.length() && now.status !== 'done') {
+        const pct = location.atEnd ? 100 : Math.max(0, Math.min(100, Math.round((epubBook.locations.percentageFromCfi(location.start.cfi) || 0) * 100)));
+        next.progress = next.readerPct = pct;
+        if (pct >= 99) { next.status = 'done'; next.finishedDate = now.finishedDate || new Date().toISOString().slice(0,10); }
+        else if (pct > 0) next.status = 'reading';
+      }
+      document.getElementById('readerProgress').textContent = epubBook.locations.length() || jump ? (next.progress ?? now.progress) + ' %' : '';
+      saveReaderPosition(bookId, next);
+      // Lagre med litt debounce — ikke ved hver page-flip
+      clearTimeout(window._readerSaveTimer);
+      window._readerSaveTimer = setTimeout(() => {
+        saveBooks().catch(() => {});
+        logReadingActivity();
+      }, 1500);
+    };
+    rendition.on('relocated', onRelocated);
+    if (jump) onRelocated(rendition.currentLocation());
+    // Prosenten kan først regnes ut når hele boken er målt; det skjer i bakgrunnen
+    loadReaderLocations(epubBook, b, blob.size).then(() => {
+      if (active() && !jump) onRelocated(rendition.currentLocation());
+    }).catch(() => {});
 
     // Pil-taster og swipes
     document.addEventListener('keydown', readerKeyHandler);
