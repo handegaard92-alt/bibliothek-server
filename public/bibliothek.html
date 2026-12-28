@@ -4994,8 +4994,8 @@ async function searchCover(title, author) {
   pendingCoverUrl = null;
   pendingCoverAlts = [];
 
-  const alts = await fetchCover(title, author);
-  if (!alts || !alts.length) {
+  const alts = await usableCovers(await fetchCover(title, author));
+  if (!alts.length) {
     if (getServerUrl() && window._authToken) { searchCoverAI(); return; }
     statusEl.textContent = 'Ingen omslag funnet – bruker autogenerert cover.';
     thumbEl.innerHTML = '<svg width="16" height="16" fill="none" stroke="var(--muted2)" stroke-width="1.5" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></svg>';
@@ -5024,7 +5024,9 @@ async function searchCoverAI() {
     const j = await r.json();
     if (seq !== _coverAISeq) return; // nyere søk startet
     if (!r.ok || !j.ok) throw new Error(j?.error || 'AI-feil ' + r.status);
-    if (!j.covers?.length) {
+    j.covers = await prepareAICovers(j.covers);
+    if (seq !== _coverAISeq) return;
+    if (!j.covers.length) {
       statusEl.textContent = (hadCover ? 'Fant ikke flere omslag.' : 'Ingen omslag funnet – bruker autogenerert cover.') + (j.aiError ? ' (AI: ' + j.aiError.slice(0, 60) + ')' : '');
       statusEl.style.color = 'var(--muted)';
       if (!hadCover) thumbEl.innerHTML = '';
@@ -8271,6 +8273,37 @@ async function deleteSelected() {
   showToast('🗑 ' + ids.length + ' bok' + (ids.length !== 1 ? 'er' : '') + ' slettet');
 }
 
+// Kvadratiske bilder fra forlaget har omslaget midt i en ensfarget ramme: skjær bort rammen
+async function cropCoverFrame(dataUrl) {
+  try {
+    const img = new Image(); img.src = dataUrl; await img.decode();
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, w, h).data;
+    const differs = (x, y) => { const i = (y * w + x) * 4, e = y * w * 4; return Math.abs(d[i] - d[e]) + Math.abs(d[i + 1] - d[e + 1]) + Math.abs(d[i + 2] - d[e + 2]) > 40; };
+    const share = (n, f) => { let k = 0; for (let i = 0; i < n; i += 3) if (f(i)) k++; return k / (n / 3); };
+    const col = x => share(h, y => differs(x, y)) > 0.25, row = y => share(w, x => differs(x, y)) > 0.2;
+    let l = 0, r = w - 1, t = 0, b = h - 1;
+    while (l < r && !col(l)) l++; while (r > l && !col(r)) r--;
+    while (t < b && !row(t)) t++; while (b > t && !row(b)) b--;
+    const cw = r - l + 1, ch = b - t + 1, ratio = ch / cw;
+    if (cw < 100 || ratio < 1.15 || ratio > 2.1) return null;
+    const o = document.createElement('canvas'); o.width = cw; o.height = ch;
+    o.getContext('2d').drawImage(img, l, t, cw, ch, 0, 0, cw, ch);
+    return o.toDataURL('image/jpeg', 0.92);
+  } catch (_) { return null; }
+}
+async function prepareAICovers(covers) {
+  const out = await Promise.all((covers || []).map(async c => c.square ? { ...c, data: await cropCoverFrame(c.data) } : c));
+  return out.filter(c => c.data);
+}
+// Forslag med ødelagt bilde eller plassholder skal ikke telle som funn
+async function usableCovers(alts) {
+  const bad = await Promise.all((alts || []).map(a => _isImagePlaceholder(a.url)));
+  return (alts || []).filter((_, i) => !bad[i]);
+}
+
 // ── BULK: NYTT COVER FOR VALGTE BØKER ──
 let _bulkCover = null; // { items:[{id, alts:[{url,source,upload}], sel, loading, aiLoading, err}], seq }
 function bookInfoFromBook(b) {
@@ -8296,7 +8329,9 @@ function openBulkCover() {
       try {
         const alts = await fetchCover(b.title || '', b.author || '');
         if (_bulkCover?.seq !== seq) return;
-        it.alts = (alts || []).filter(a => a.url && a.url !== b.coverUrl).slice(0, 6).map(a => ({ url: a.url, source: '' }));
+        const usable = await usableCovers((alts || []).filter(a => a.url && a.url !== b.coverUrl).slice(0, 6));
+        if (_bulkCover?.seq !== seq) return;
+        it.alts = usable.map(a => ({ url: a.url, source: '' }));
       } catch (_) {}
       it.loading = false;
       if (it.alts.length) { it.sel = 0; renderBulkCover(); }
@@ -8317,7 +8352,8 @@ async function bulkCoverAI(id) {
     if (_bulkCover !== st) return;
     if (!r.ok || !j.ok) throw new Error(j?.error || 'AI-feil ' + r.status);
     const have = new Set(it.alts.map(a => a.url));
-    const aiAlts = (j.covers || []).map(c => ({ url: c.data, source: c.source || 'AI', upload: true })).filter(a => !have.has(a.url));
+    const aiAlts = (await prepareAICovers(j.covers)).map(c => ({ url: c.data, source: c.source || 'AI', upload: true })).filter(a => !have.has(a.url));
+    if (_bulkCover !== st) return;
     it.alts = [...aiAlts, ...it.alts].slice(0, 8);
     if (aiAlts.length) it.sel = 0;
     else it.err = 'Fant ikke flere' + (j.aiError ? ' (AI: ' + j.aiError.slice(0, 40) + ')' : '');
