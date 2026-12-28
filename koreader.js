@@ -123,7 +123,8 @@ module.exports = function mountKoreader(app, { r2, BUCKET, loadUser, saveUser, h
     const deny = () => res.status(401).json({ message: 'Feil brukernavn eller passord. Åpne OPDS-katalogen med samme bruker først.' });
     try {
       if (!r2) return res.status(503).json({ message: 'Lagring ikke konfigurert' });
-      const name = req.get('x-auth-user'), key = req.get('x-auth-key');
+      // Node leser headere som latin1; KOReader sender UTF-8 (æøå i brukernavn)
+      const name = Buffer.from(req.get('x-auth-user') || '', 'latin1').toString('utf8').normalize('NFC'), key = req.get('x-auth-key');
       if (!name || !/^[a-f0-9]{32}$/i.test(key || '')) return deny();
       const id = crypto.createHash('sha256').update(name.toLowerCase() + ':' + key.toLowerCase()).digest('hex');
       const hit = logins.get(id);
